@@ -161,9 +161,14 @@ class PerItemParamsTest {
         for (bad in listOf("../flows/x.json", "a/../../x", "/etc/passwd", "C:\\x", "..\\x", "", "a\u0000b")) {
             assertThrows(bad, IllegalArgumentException::class.java) { store.resolve(bad) }
         }
-        java.nio.file.Files.createSymbolicLink(File(root, "link").toPath(), outside.toPath())
-        assertThrows(IllegalArgumentException::class.java) { store.write("link/stolen.txt", "x") }
-        assertFalse(File(outside, "stolen.txt").exists())
+        try {
+            java.nio.file.Files.createSymbolicLink(File(root, "link").toPath(), outside.toPath())
+            assertThrows(IllegalArgumentException::class.java) { store.write("link/stolen.txt", "x") }
+            assertFalse(File(outside, "stolen.txt").exists())
+        } catch (_: java.nio.file.FileSystemException) {
+            // Windows without SeCreateSymbolicLinkPrivilege / Developer Mode
+        } catch (_: UnsupportedOperationException) {
+        }
     }
 
     @Test fun `file node refuses a path that leaves its folder`() {

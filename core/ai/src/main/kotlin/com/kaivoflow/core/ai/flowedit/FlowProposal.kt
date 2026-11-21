@@ -35,6 +35,7 @@ data class ProposalCheck(
 object FlowProposalParser {
     private val kaivoFence = Regex("```kaivoflow\\s*([\\s\\S]*?)```")
     private val jsonFence = Regex("```json\\s*([\\s\\S]*?)```")
+    private val mermaidFence = Regex("```mermaid\\s*([\\s\\S]*?)```")
 
     /** The answer text without the fenced block, for showing in the chat. */
     fun visibleText(answer: String): String = answer.replace(kaivoFence, "").trim()
@@ -43,10 +44,21 @@ object FlowProposalParser {
     fun parse(answer: String, base: Flow?, catalog: AssistantCatalog, newId: () -> String, now: Long): ProposalCheck? {
         val block = kaivoFence.find(answer)?.groupValues?.get(1)
             ?: jsonFence.findAll(answer).map { it.groupValues[1] }.firstOrNull { looksLikeFlow(it) }
-            ?: return null
-        val root = J.obj(ParamJson.parse(block.trim()).let { (it as? ParamJson.Parsed.Ok)?.value })
-            ?: return ProposalCheck(null, listOf("The Flow in the answer is not valid JSON."), emptyList())
-        return fromMap(root, base, catalog, newId, now)
+        if (block != null) {
+            val root = J.obj(ParamJson.parse(block.trim()).let { (it as? ParamJson.Parsed.Ok)?.value })
+                ?: return ProposalCheck(null, listOf("The Flow in the answer is not valid JSON."), emptyList())
+            return fromMap(root, base, catalog, newId, now)
+        }
+
+        val mermaidMatch = mermaidFence.find(answer)
+        if (mermaidMatch != null) {
+            val flow = MermaidWorkflowCodec.fromMermaid(mermaidMatch.value, catalog, base?.name ?: "Proposed Flow", newId, { now })
+            if (flow != null && flow.steps.isNotEmpty()) {
+                val errors = FlowProposalValidator.validate(flow, base, catalog)
+                return if (errors.isEmpty()) ProposalCheck(flow, emptyList(), emptyList()) else ProposalCheck(null, errors, emptyList())
+            }
+        }
+        return null
     }
 
     private fun looksLikeFlow(text: String): Boolean {

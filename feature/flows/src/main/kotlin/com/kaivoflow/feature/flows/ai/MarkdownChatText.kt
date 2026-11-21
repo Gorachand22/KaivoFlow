@@ -72,21 +72,28 @@ fun MarkdownChatText(
                     )
                 }
                 is MarkdownBlock.CodeBlock -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF101014), RoundedCornerShape(8.dp))
-                            .border(1.dp, Color(0xFF242430), RoundedCornerShape(8.dp))
-                            .padding(10.dp)
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = block.code,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = Color(0xFFE2E8F0),
-                            lineHeight = 18.sp,
+                    if (block.lang.equals("mermaid", ignoreCase = true)) {
+                        MermaidVisualFlowchartCard(
+                            mermaidCode = block.code,
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF101014), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFF242430), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = block.code,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = Color(0xFFE2E8F0),
+                                lineHeight = 18.sp,
+                            )
+                        }
                     }
                 }
                 is MarkdownBlock.BulletItem -> {

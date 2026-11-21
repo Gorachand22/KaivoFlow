@@ -311,4 +311,24 @@ class AssistantFlowEditTest {
         val legacy = base.copy(steps = (base.steps + StepNode("l", "ai.chat", "Old AI", persistentMapOf())).toImmutableList())
         assertTrue(ProposalApply.plan(legacy.copy(name = "r"), legacy.updatedAt, legacy, catalog, 1) is ApplyPlan.Ready)
     }
+
+    @Test
+    fun `flow proposal parser parses mermaid flowchart reply`() {
+        val mermaidReply = """
+            Here is the proposed workflow:
+            ```mermaid
+            graph TD
+              s1["⚡ Manual Trigger (spark.manual)"]
+              s2["📱 Notify (device.notify)"]
+              s1 --> s2
+            ```
+        """.trimIndent()
+        val parsed = FlowProposalParser.parse(mermaidReply, null, catalog, newId, 100)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isUsable)
+        assertEquals(2, parsed.flow!!.steps.size)
+        assertEquals("spark.manual", parsed.flow!!.steps[0].type)
+        assertEquals("device.notify", parsed.flow!!.steps[1].type)
+        assertEquals(1, parsed.flow!!.streams.size)
+    }
 }
