@@ -307,11 +307,7 @@ class AssistantEnvironmentTools(
         parameters = obj(emptyMap()),
         risk = ToolRisk.Read,
     ) {
-        val categories = StepCategory.entries.joinToString("\n") { cat ->
-            val count = catalog?.offered?.count { it.category == cat } ?: 0
-            "- Category '${cat.name}': \"${cat.label}\" ($count nodes available)"
-        }
-        ToolOutcome("Available Node Categories:\n$categories\nUse search_nodes(query, category) to search nodes within a category.")
+        ToolOutcome(catalog?.categoriesSummary() ?: "Catalog is not available.")
     }
 
     private fun searchNodes() = ToolImpl(
@@ -326,67 +322,28 @@ class AssistantEnvironmentTools(
         ),
         risk = ToolRisk.Read,
     ) { args ->
-        val query = args["query"]?.toString()?.trim()?.lowercase().orEmpty()
-        val categoryStr = args["category"]?.toString()?.trim()
-        val categoryFilter = categoryStr?.let { StepCategory.fromKey(it) }
-
-        val offered = catalog?.offered.orEmpty()
-        val filtered = offered.filter { spec ->
-            val matchesCategory = categoryFilter == null || spec.category == categoryFilter
-            val matchesQuery = query.isEmpty() ||
-                spec.id.lowercase().contains(query) ||
-                spec.title.lowercase().contains(query) ||
-                spec.subtitle.lowercase().contains(query) ||
-                spec.keywords.any { it.lowercase().contains(query) }
-            matchesCategory && matchesQuery
-        }.take(10)
-
-        if (filtered.isEmpty()) {
-            ToolOutcome("No nodes found matching query '$query'${if (categoryStr != null) " in category '$categoryStr'" else ""}. Use list_categories to see valid categories.")
-        } else {
-            val list = filtered.joinToString("\n") { s ->
-                "- id: \"${s.id}\", title: \"${s.title}\", category: ${s.category.name}, kind: ${s.kind.name}. Summary: ${s.subtitle}"
-            }
-            ToolOutcome("Found matching nodes:\n$list\nCall get_node_schema(stepId) to get parameters and configuration for any node.")
-        }
+        if (catalog == null) return@ToolImpl ToolOutcome("Catalog is not available.", isError = true)
+        val query = args["query"]?.toString().orEmpty()
+        val categoryStr = args["category"]?.toString()
+        val results = catalog.search(query, categoryStr)
+        ToolOutcome(redactor.redact(catalog.formatSearchResults(results, query, categoryStr)))
     }
 
     private fun getNodeSchema() = ToolImpl(
         name = "get_node_schema",
-        description = "Retrieves the exact parameter schema, options, and output ports for a node type by its stepId. Use before configuring a step to inspect required and optional parameters.",
+        description = "Retrieves the exact parameter schema, options, and output ports for a node type by its stepId. You can also pass parameterKey to inspect a single parameter in depth.",
         parameters = obj(
-            props = mapOf("stepId" to str),
+            props = mapOf("stepId" to str, "parameterKey" to str),
             required = listOf("stepId"),
         ),
         risk = ToolRisk.Read,
     ) { args ->
+        if (catalog == null) return@ToolImpl ToolOutcome("Catalog is not available.", isError = true)
         val stepId = args["stepId"]?.toString()?.trim().orEmpty()
-        val spec = catalog?.spec(stepId)
-        if (spec == null) {
-            val suggestions = catalog?.suggest(stepId)?.joinToString(", ") { "\"$it\"" }
-            val hint = if (!suggestions.isNullOrEmpty()) " Did you mean: $suggestions?" else ""
-            ToolOutcome("Node type '$stepId' not found.$hint", isError = true)
-        } else {
-            val paramsList = spec.params.joinToString("\n") { p ->
-                val opts = if (p.options.isNotEmpty()) " [Options: ${p.options.joinToString(", ") { it.value }}]" else ""
-                val defaultVal = if (p.default != null) " (default: ${p.default})" else ""
-                "  - ${p.key}: ${p.type}${if (p.required) " (required)" else ""}$defaultVal$opts. ${p.hint.ifEmpty { p.label }}"
-            }
-            val outputInfo = if (spec.outputs > 1) {
-                "\nOutputs (${spec.outputs}): " + (0 until spec.outputs).joinToString(", ") { i -> "$i (${spec.outputLabels.getOrElse(i) { "out$i" }})" }
-            } else ""
-            ToolOutcome(
-                """
-                |Node Schema for '${spec.id}':
-                |Title: ${spec.title}
-                |Category: ${spec.category.name} (${spec.category.label})
-                |Kind: ${spec.kind.name}
-                |Summary: ${spec.subtitle}$outputInfo
-                |Parameters:
-                |$paramsList
-                """.trimMargin().trim()
-            )
-        }
+        val paramKey = args["parameterKey"]?.toString()?.trim()
+        val text = catalog.formatSchema(stepId, paramKey)
+        val notFound = text.contains("not found")
+        ToolOutcome(redactor.redact(text), isError = notFound)
     }
 
     private fun validateExpression() = ToolImpl(

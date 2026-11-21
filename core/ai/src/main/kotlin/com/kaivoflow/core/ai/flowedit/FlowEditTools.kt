@@ -23,7 +23,21 @@ class FlowEditTools(
         mapOf("type" to "object", "properties" to props, "required" to required, "additionalProperties" to false)
     private val str = mapOf("type" to "string")
 
-    val all: List<AgentTool> = listOf(overview(), listSteps(), checkFlow(), addStep(), connect(), disconnect(), removeStep(), renameStep(), updateParams(), renameFlow())
+    val all: List<AgentTool> = listOf(
+        overview(),
+        listSteps(),
+        checkFlow(),
+        searchNodes(),
+        getNodeSchema(),
+        listCategories(),
+        addStep(),
+        connect(),
+        disconnect(),
+        removeStep(),
+        renameStep(),
+        updateParams(),
+        renameFlow(),
+    )
 
     private fun args(a: Map<String, Any?>, key: String): String = a[key]?.toString().orEmpty()
 
@@ -60,6 +74,40 @@ class FlowEditTools(
     ) {
         val issues = catalog.validate(draft.flow)
         ToolOutcome(if (issues.isEmpty()) "No problems found." else issues.joinToString("\n") { "- ${it.message}" + (it.stepId?.let { id -> " (step $id)" } ?: "") })
+    }
+
+    private fun searchNodes() = T(
+        "search_nodes",
+        "Searches for nodes in the catalog by keyword and optional category (e.g. 'device', 'logic', 'ai', 'transform', 'trigger', 'saas'). Returns matching step types with their ID, title, subtitle, and category.",
+        obj(mapOf("query" to str, "category" to str), emptyList()),
+        ToolRisk.Read,
+    ) { a ->
+        val query = args(a, "query")
+        val category = args(a, "category").ifBlank { null }
+        val results = catalog.search(query, category)
+        ToolOutcome(redactor.redact(catalog.formatSearchResults(results, query, category)))
+    }
+
+    private fun getNodeSchema() = T(
+        "get_node_schema",
+        "Retrieves the exact parameter schema, options, and output ports for a node type by its stepId. You can also pass parameterKey to inspect a single parameter in depth.",
+        obj(mapOf("stepId" to str, "parameterKey" to str), listOf("stepId")),
+        ToolRisk.Read,
+    ) { a ->
+        val stepId = args(a, "stepId")
+        val paramKey = args(a, "parameterKey").ifBlank { null }
+        val text = catalog.formatSchema(stepId, paramKey)
+        val notFound = text.contains("not found")
+        ToolOutcome(redactor.redact(text), isError = notFound)
+    }
+
+    private fun listCategories() = T(
+        "list_categories",
+        "Lists all node categories in KaivoFlow (Device, Logic, Transform, AI & LLMs, Phone Triggers, SaaS Apps) with descriptions and node counts.",
+        obj(emptyMap()),
+        ToolRisk.Read,
+    ) {
+        ToolOutcome(catalog.categoriesSummary())
     }
 
     private fun addStep() = edit(
