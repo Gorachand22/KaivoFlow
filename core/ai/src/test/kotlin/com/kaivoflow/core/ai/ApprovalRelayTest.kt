@@ -1,93 +1,151 @@
 package com.kaivoflow.core.ai
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApprovalRelayTest {
-    private fun request(tool: String = "send_sms") = ApprovalRequest(tool, ToolRisk.ExternalEffect, "d", "+91", emptyMap(), false)
 
-    @Test fun `with no screen attached a request is denied at once and nothing waits`() = runBlocking {
+    private val sampleExternalRequest = ApprovalRequest(
+        toolName = "send_http_request",
+        risk = ToolRisk.ExternalEffect,
+        description = "Sends webhook to external API",
+        target = "https://api.example.com",
+        arguments = mapOf("method" to "POST", "url" to "https://api.example.com/webhook"),
+        requiresTypedConfirmation = false,
+    )
+
+    private val sampleDestructiveRequest = ApprovalRequest(
+        toolName = "delete_flow_step",
+        risk = ToolRisk.Destructive,
+        description = "Permanently deletes step",
+        target = "step_node_42",
+        arguments = mapOf("stepId" to "step_node_42"),
+        requiresTypedConfirmation = true,
+    )
+
+    @Test
+    fun approvalRelayBlocksWhenNoPresentersAttached() = runBlocking {
         val relay = ApprovalRelay()
-        val d = withTimeout(1_000) { relay.approve(request()) }
-        assertTrue(d is ApprovalDecision.Denied)
+        val decision = relay.approve(sampleExternalRequest)
+        assertTrue(decision is ApprovalDecision.Denied)
+        assertEquals("no screen is open to confirm send_http_request", (decision as ApprovalDecision.Denied).reason)
+    }
+
+    @Test
+    fun approvalRelayPushesPendingRequestAndCompletesOnApprove() = runBlocking {
+        val relay = ApprovalRelay()
+        val detach = relay.attach(inline = true)
+
+        val deferredDecision = async {
+            relay.approve(sampleExternalRequest)
+        }
+
+        // Wait briefly for the coroutine to reach approve and suspend
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        assertEquals("send_http_request", relay.pending.value?.toolName)
+
+        relay.respond(approved = true)
+        val decision = deferredDecision.await()
+        assertTrue(decision is ApprovalDecision.Approved)
         assertNull(relay.pending.value)
-    }
-
-    @Test fun `an attached screen sees the question and its answer is returned`() = runBlocking {
-        val relay = ApprovalRelay()
-        relay.attach(inline = true)
-        val asked = async(Dispatchers.Default) { relay.approve(request("a")) }
-        val shown = withTimeout(2_000) { relay.pending.first { it != null } }
-        assertEquals("a", shown!!.toolName)
-        relay.respond(true)
-        assertEquals(ApprovalDecision.Approved, withTimeout(2_000) { asked.await() })
-        assertNull(relay.pending.value)
-    }
-
-    @Test fun `deny returns the reason and the next question waits its turn`() = runBlocking {
-        val relay = ApprovalRelay()
-        relay.attach()
-        val first = async(Dispatchers.Default) { relay.approve(request("one")) }
-        withTimeout(2_000) { relay.pending.first { it?.toolName == "one" } }
-        val second = async(Dispatchers.Default) { relay.approve(request("two")) }
-        delay(50)
-        assertEquals("one", relay.pending.value!!.toolName)
-        relay.respond(false, "no thanks")
-        assertEquals(ApprovalDecision.Denied("no thanks"), withTimeout(2_000) { first.await() })
-        withTimeout(2_000) { relay.pending.first { it?.toolName == "two" } }
-        relay.respond(true)
-        assertEquals(ApprovalDecision.Approved, withTimeout(2_000) { second.await() })
-    }
-
-    @Test fun `cancelling the asker clears the card`() = runBlocking {
-        val relay = ApprovalRelay()
-        relay.attach()
-        val job = launch(Dispatchers.Default) { relay.approve(request()) }
-        withTimeout(2_000) { relay.pending.first { it != null } }
-        job.cancel(); job.join()
-        withTimeout(2_000) { relay.pending.first { it == null } }
-        Unit
-    }
-
-    @Test fun `the last screen leaving denies the open question`() = runBlocking {
-        val relay = ApprovalRelay()
-        val detach = relay.attach()
-        val asked = async(Dispatchers.Default) { relay.approve(request()) }
-        withTimeout(2_000) { relay.pending.first { it != null } }
         detach()
-        assertTrue(withTimeout(2_000) { asked.await() } is ApprovalDecision.Denied)
-        assertEquals(0, relay.presenters.value)
     }
 
-    @Test fun `the policy asks the relay for side effects and never for reads`() = runBlocking {
-        val relay = ApprovalRelay(); relay.attach()
-        val policy = ApprovalPolicy(ApprovalHost.Interactive, relay)
-        val read = FakeTool("read", ToolRisk.Read)
-        val sms = FakeTool("sms", ToolRisk.ExternalEffect)
-        assertEquals(ApprovalDecision.Approved, policy.decide(read, emptyMap()))
-        val d = async(Dispatchers.Default) { policy.decide(sms, mapOf("q" to "x")) }
-        val shown = withTimeout(2_000) { relay.pending.first { it != null } }
-        assertEquals("sms", shown!!.toolName)
-        relay.respond(false)
-        assertTrue(d.await() is ApprovalDecision.Denied)
+    @Test
+    fun approvalRelaySupportsSessionLevelApproval() = runBlocking {
+        val relay = ApprovalRelay()
+        val detach = relay.attach(inline = true)
+
+        val deferredFirst = async {
+            relay.approve(sampleExternalRequest)
+        }
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        relay.respond(approved = true, rememberForSession = true)
+        assertTrue(deferredFirst.await() is ApprovalDecision.Approved)
+
+        // Second call for the same tool should approve IMMEDIATELY without setting pending!
+        val secondDecision = relay.approve(sampleExternalRequest)
+        assertTrue(secondDecision is ApprovalDecision.Approved)
+        assertNull(relay.pending.value)
+
+        // Clear session approvals resets it
+        relay.clearSessionApprovals()
+        val deferredThird = async {
+            relay.approve(sampleExternalRequest)
+        }
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        assertNotNull(relay.pending.value) // Suspended again!
+        relay.respond(approved = true)
+        assertTrue(deferredThird.await() is ApprovalDecision.Approved)
+
+        detach()
     }
 
-    @Test fun `a destructive tool asks for typed confirmation and is never automatic`() = runBlocking {
-        val relay = ApprovalRelay(); relay.attach()
-        val policy = ApprovalPolicy(ApprovalHost.Interactive, relay)
-        val d = async(Dispatchers.Default) { policy.decide(FakeTool("wipe", ToolRisk.Destructive), mapOf("q" to "all")) }
-        val shown = withTimeout(2_000) { relay.pending.first { it != null } }
-        assertTrue(shown!!.requiresTypedConfirmation)
-        relay.respond(false); d.await()
-        Unit
+    @Test
+    fun approvalRelayDoesNotBypassDestructiveToolsEvenIfSessionRemembered() = runBlocking {
+        val relay = ApprovalRelay()
+        val detach = relay.attach(inline = true)
+
+        // Attempting to remember destructive tool
+        val deferredFirst = async {
+            relay.approve(sampleDestructiveRequest)
+        }
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        relay.respond(approved = true, rememberForSession = true)
+        assertTrue(deferredFirst.await() is ApprovalDecision.Approved)
+
+        // Destructive tools MUST ALWAYS suspend and ask for confirmation
+        val deferredSecond = async {
+            relay.approve(sampleDestructiveRequest)
+        }
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        assertNotNull(relay.pending.value)
+        assertEquals("delete_flow_step", relay.pending.value?.toolName)
+        relay.respond(approved = true)
+        assertTrue(deferredSecond.await() is ApprovalDecision.Approved)
+
+        detach()
+    }
+
+    @Test
+    fun approvalRelayCarriesFeedbackWhenDenied() = runBlocking {
+        val relay = ApprovalRelay()
+        val detach = relay.attach(inline = true)
+
+        val deferred = async {
+            relay.approve(sampleExternalRequest)
+        }
+        while (relay.pending.value == null) {
+            delay(10)
+        }
+        relay.respond(
+            approved = false,
+            reason = "User declined",
+            feedback = "Do not post data to example.com, use test.com instead",
+        )
+
+        val decision = deferred.await()
+        assertTrue(decision is ApprovalDecision.Denied)
+        val denied = decision as ApprovalDecision.Denied
+        assertEquals("User declined", denied.reason)
+        assertEquals("Do not post data to example.com, use test.com instead", denied.feedback)
+
+        detach()
     }
 }

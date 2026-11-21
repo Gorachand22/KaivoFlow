@@ -22,6 +22,7 @@ class ApprovalRelay : ApprovalCallback {
     private val _pending = MutableStateFlow<ApprovalRequest?>(null)
     private val _presenters = MutableStateFlow(0)
     private val _inline = MutableStateFlow(0)
+    private val sessionApprovedTools = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile private var answer: CompletableDeferred<ApprovalDecision>? = null
 
     /** The question to show now, or null. */
@@ -50,15 +51,34 @@ class ApprovalRelay : ApprovalCallback {
     }
 
     /** The person's answer to the open question. Ignored when nothing is open. */
-    fun respond(approved: Boolean, reason: String = "the person said no", feedback: String? = null) {
+    fun respond(
+        approved: Boolean,
+        reason: String = "the person said no",
+        feedback: String? = null,
+        rememberForSession: Boolean = false,
+    ) {
+        val currentReq = _pending.value
+        if (approved && rememberForSession && currentReq != null && !currentReq.requiresTypedConfirmation) {
+            sessionApprovedTools.add(currentReq.toolName)
+        }
         val note = feedback?.trim()?.takeIf { it.isNotEmpty() }?.take(1_000)
         answer?.complete(if (approved) ApprovalDecision.Approved else ApprovalDecision.Denied(reason, note))
     }
 
+    fun clearSessionApprovals() {
+        sessionApprovedTools.clear()
+    }
+
     override suspend fun approve(request: ApprovalRequest): ApprovalDecision {
         if (_presenters.value == 0) return ApprovalDecision.Denied("no screen is open to confirm ${request.toolName}")
+        if (request.toolName in sessionApprovedTools && !request.requiresTypedConfirmation) {
+            return ApprovalDecision.Approved
+        }
         return queue.withLock {
             if (_presenters.value == 0) return@withLock ApprovalDecision.Denied("no screen is open to confirm ${request.toolName}")
+            if (request.toolName in sessionApprovedTools && !request.requiresTypedConfirmation) {
+                return@withLock ApprovalDecision.Approved
+            }
             val d = CompletableDeferred<ApprovalDecision>()
             answer = d
             _pending.value = request

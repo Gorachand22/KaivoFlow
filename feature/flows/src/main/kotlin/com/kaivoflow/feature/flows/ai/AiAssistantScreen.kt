@@ -33,7 +33,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import com.kaivoflow.core.ai.ApprovalRequest
+import com.kaivoflow.core.ai.ToolRisk
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -282,6 +286,19 @@ fun AiAssistantScreen(
                 onNewChat = { viewModel.newSession() },
                 onDeleteSession = { sessionId -> viewModel.deleteSession(sessionId) },
                 onDismiss = { viewModel.toggleHistorySheet(false) },
+            )
+        }
+
+        // ---------------- Human-in-the-Loop Dangerous Tool Approval Sheet ----------------
+        state.pendingApproval?.let { request ->
+            ToolApprovalBottomSheet(
+                request = request,
+                onApprove = { rememberForSession ->
+                    viewModel.approvePendingTool(rememberForSession)
+                },
+                onDeny = { feedback ->
+                    viewModel.denyPendingTool(feedback)
+                },
             )
         }
     }
@@ -1421,6 +1438,289 @@ private fun AiCredentialPickerSheet(
                     style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                 )
+            }
+        }
+    }
+}
+
+private data class ToolRiskVisuals(
+    val bg: Color,
+    val border: Color,
+    val label: String,
+    val icon: String,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ToolApprovalBottomSheet(
+    request: ApprovalRequest,
+    onApprove: (rememberForSession: Boolean) -> Unit,
+    onDeny: (feedback: String?) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    var rememberForSession by remember { mutableStateOf(false) }
+    var typedConfirmation by remember { mutableStateOf("") }
+    var feedbackText by remember { mutableStateOf("") }
+    var showFeedbackInput by remember { mutableStateOf(false) }
+
+    val requiresTyped = request.requiresTypedConfirmation
+    val isApproveEnabled = !requiresTyped ||
+        typedConfirmation.trim().equals(request.toolName, ignoreCase = true) ||
+        typedConfirmation.trim().equals("CONFIRM", ignoreCase = true)
+
+    val visuals = when (request.risk) {
+        ToolRisk.Destructive -> ToolRiskVisuals(
+            bg = colors.statusError.copy(alpha = 0.15f),
+            border = colors.statusError,
+            label = "Destructive Action (Permanent / Overwrite)",
+            icon = "⚠️",
+        )
+        ToolRisk.ExternalEffect -> ToolRiskVisuals(
+            bg = colors.statusWarning.copy(alpha = 0.15f),
+            border = colors.statusWarning,
+            label = "External Action (Network / Device Effect)",
+            icon = "🌐",
+        )
+        ToolRisk.WritePersist -> ToolRiskVisuals(
+            bg = colors.royalGold.copy(alpha = 0.15f),
+            border = colors.royalGold,
+            label = "Durable Write (Modifies Saved Flow)",
+            icon = "💾",
+        )
+        ToolRisk.WriteDraft -> ToolRiskVisuals(
+            bg = colors.surfaceElevated,
+            border = colors.hairline,
+            label = "Draft Modification",
+            icon = "📝",
+        )
+        ToolRisk.Read -> ToolRiskVisuals(
+            bg = colors.surfaceElevated,
+            border = colors.hairline,
+            label = "Data Inspection",
+            icon = "🔍",
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { onDeny("User dismissed the confirmation sheet") },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.canvasVoid,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Header: Risk Badge
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(visuals.bg)
+                    .border(BorderStroke(1.dp, visuals.border), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "${visuals.icon} ${visuals.label}",
+                    color = visuals.border,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            // Title & Description
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Confirm Tool: ${request.toolName}",
+                    color = colors.inkPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (request.description.isNotBlank()) {
+                    Text(
+                        text = request.description,
+                        color = colors.inkSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+
+            // Target (if present)
+            if (request.target.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Target / Host",
+                        color = colors.inkMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceCard)
+                            .border(BorderStroke(1.dp, colors.hairline), RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = request.target,
+                            color = colors.royalGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            // Arguments preview
+            if (request.arguments.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Arguments",
+                        color = colors.inkMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Card(
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            request.arguments.entries.take(8).forEach { (k, v) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = k,
+                                        color = colors.inkSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = v?.toString()?.take(80) ?: "null",
+                                        color = colors.inkPrimary,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Typed Confirmation (for Destructive actions)
+            if (requiresTyped) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "To confirm this destructive action, please type \"${request.toolName}\" below:",
+                        color = colors.statusError,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    OutlinedTextField(
+                        value = typedConfirmation,
+                        onValueChange = { typedConfirmation = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Type '${request.toolName}' to enable approval", color = colors.inkMuted, fontSize = 12.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.statusError,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedTextColor = colors.inkPrimary,
+                            unfocusedTextColor = colors.inkPrimary,
+                            cursorColor = colors.statusError,
+                        ),
+                        singleLine = true,
+                    )
+                }
+            } else {
+                // Session-wide remember checkbox
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { rememberForSession = !rememberForSession },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = rememberForSession,
+                        onCheckedChange = { rememberForSession = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = colors.royalGold,
+                            uncheckedColor = colors.inkMuted,
+                            checkmarkColor = colors.canvasVoid,
+                        ),
+                    )
+                    Text(
+                        text = "Always allow '${request.toolName}' for this chat session",
+                        color = colors.inkSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+
+            // Optional Deny Feedback Input
+            if (showFeedbackInput) {
+                OutlinedTextField(
+                    value = feedbackText,
+                    onValueChange = { feedbackText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Reason for declining (Assistant will adapt)", color = colors.inkMuted, fontSize = 12.sp) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.royalGold,
+                        unfocusedBorderColor = colors.hairline,
+                        focusedTextColor = colors.inkPrimary,
+                        unfocusedTextColor = colors.inkPrimary,
+                    ),
+                    maxLines = 3,
+                )
+            }
+
+            // Buttons: Deny & Approve
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (!showFeedbackInput) {
+                            showFeedbackInput = true
+                        } else {
+                            onDeny(feedbackText.takeIf { it.isNotBlank() })
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = colors.statusError,
+                    ),
+                    border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.5f)),
+                ) {
+                    Text(if (showFeedbackInput) "Decline with Note" else "Decline")
+                }
+
+                Button(
+                    onClick = { onApprove(rememberForSession) },
+                    enabled = isApproveEnabled,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (request.risk == ToolRisk.Destructive) colors.statusError else colors.royalGold,
+                        contentColor = colors.canvasVoid,
+                        disabledContainerColor = colors.surfaceElevated,
+                        disabledContentColor = colors.inkMuted,
+                    ),
+                ) {
+                    Text(
+                        text = if (requiresTyped) "Confirm & Run" else "Approve",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }

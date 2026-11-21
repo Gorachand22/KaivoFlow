@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.kaivoflow.core.data.CredentialRepository
 import com.kaivoflow.core.data.FlowRepository
 import com.kaivoflow.core.ai.ApprovalRelay
+import com.kaivoflow.core.ai.ApprovalRequest
 import com.kaivoflow.core.ai.flowedit.ApplyPlan
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
 import com.kaivoflow.core.ai.flowedit.FlowSummary
@@ -53,6 +54,8 @@ data class AiAssistantUiState(
     val savedCredentials: List<CredentialItem> = emptyList(),
     val activeSessionId: String = UUID.randomUUID().toString(),
     val preferences: AiPreferences = AiPreferences(),
+    /** Dangerous or external tool awaiting user confirmation before execution. */
+    val pendingApproval: ApprovalRequest? = null,
     /** The last proposal the person applied, so the card can offer Undo. Null after Undo or when nothing was applied. */
     val lastApplied: AppliedRevision? = null,
 )
@@ -95,13 +98,40 @@ class AiAssistantViewModel @Inject constructor(
     @Volatile
     private var stopRequested = false
 
+    private var detachApproval: (() -> Unit)? = null
+
     init {
+        detachApproval = approvalRelay.attach(inline = true)
+        observeApprovalRequests()
         observePreferences()
         recoverInterruptedTurns()
         observeCredentials()
         loadProviderConfig()
         observeSavedSessions()
         initSession(flowId)
+    }
+
+    private fun observeApprovalRequests() {
+        viewModelScope.launch {
+            approvalRelay.pending.collect { request ->
+                _uiState.update { it.copy(pendingApproval = request) }
+            }
+        }
+    }
+
+    fun approvePendingTool(rememberForSession: Boolean = false) {
+        approvalRelay.respond(approved = true, rememberForSession = rememberForSession)
+    }
+
+    fun denyPendingTool(feedback: String? = null) {
+        approvalRelay.respond(approved = false, reason = "Rejected by user", feedback = feedback)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        detachApproval?.invoke()
+        approvalRelay.clearSessionApprovals()
+        turnJob?.cancel()
     }
 
     private fun observePreferences() {
