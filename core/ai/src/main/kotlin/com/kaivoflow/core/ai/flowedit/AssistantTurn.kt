@@ -50,6 +50,7 @@ class AssistantTurn(
     private val temperature: Double = 0.2,
     private val skillRegistry: SkillRegistry = SkillRegistry(),
     private val subAgentRegistry: SubAgentRegistry = SubAgentRegistry.defaultRegistry(),
+    private val episodicStore: com.kaivoflow.core.ai.memory.EpisodicMemoryStore = com.kaivoflow.core.ai.memory.InMemoryEpisodicMemoryStore(),
 ) {
     /**
      * [history] is the earlier conversation as plain text turns, oldest first. [onEvent] receives the loop's real events
@@ -76,7 +77,8 @@ class AssistantTurn(
         val start = base ?: Flow(id = newId(), name = "New Flow", createdAt = clock(), updatedAt = clock())
         val draft = FlowDraft(base, start, newId, clock)
         val extraTools = extraToolsProvider?.invoke(draft).orEmpty()
-        val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools()).distinctBy { it.name }
+        val memoryTools = com.kaivoflow.core.ai.memory.RecallMemoryTools(episodicStore, redactor).all
+        val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools() + memoryTools).distinctBy { it.name }
 
         val subAgentRunner = SubAgentRunner(
             model = model,

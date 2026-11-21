@@ -24,6 +24,24 @@ data class ToolCall(
 )
 
 /**
+ * A file or image attachment associated with a chat message.
+ * Supports multimodal reasoning (error screenshots, app UI references, and document data).
+ */
+data class ChatAttachment(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    /** MIME type of the attachment, e.g. "image/png", "image/jpeg", "image/webp", "application/pdf". */
+    val mediaType: String,
+    /** Base64-encoded string representation of the file bytes. */
+    val base64Data: String? = null,
+    /** Optional local file or content URI on the Android device. */
+    val uri: String? = null,
+    val fileName: String? = null,
+    val sizeBytes: Long? = null,
+) {
+    val isImage: Boolean get() = mediaType.startsWith("image/")
+}
+
+/**
  * The system prompt is not a message: Anthropic and Gemini carry it outside the list.
  * [providerData] on an assistant message holds thinking blocks and similar items to replay (opaque, see [ToolCall]).
  */
@@ -35,9 +53,11 @@ data class ChatMessage(
     val toolName: String? = null,
     val isError: Boolean = false,
     val providerData: Map<String, Any?>? = null,
+    val attachments: List<ChatAttachment> = emptyList(),
 ) {
     companion object {
-        fun user(text: String) = ChatMessage(Role.User, text)
+        fun user(text: String, attachments: List<ChatAttachment> = emptyList()) =
+            ChatMessage(Role.User, text, attachments = attachments)
         fun assistant(text: String, toolCalls: List<ToolCall> = emptyList(), providerData: Map<String, Any?>? = null) =
             ChatMessage(Role.Assistant, text, toolCalls, providerData = providerData)
         fun tool(call: ToolCall, text: String, isError: Boolean = false) =
