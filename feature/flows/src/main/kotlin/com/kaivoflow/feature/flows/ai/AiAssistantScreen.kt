@@ -878,57 +878,118 @@ private fun WorkflowPreviewCard(
                 }
             }
 
-            // Steps visual timeline
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.canvasVoid)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            var showDiagram by remember { mutableStateOf(true) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                flow.steps.forEachIndexed { index, step ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Text(
+                    text = if (showDiagram) "Visual Flowchart (Mermaid)" else "Steps Timeline",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.inkSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF262634))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (showDiagram) colors.royalGold else Color.Transparent)
+                            .clickable { showDiagram = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(if (step.isTrigger) colors.royalGold.copy(alpha = 0.2f) else Color(0xFF24242C)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "${index + 1}",
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (step.isTrigger) colors.royalGold else colors.inkPrimary,
-                            )
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = step.name,
-                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.inkPrimary,
-                            )
-                            Text(
-                                text = step.type,
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                color = colors.inkSecondary,
-                            )
-                        }
-                    }
-                    if (index < flow.steps.lastIndex) {
-                        Box(
-                            Modifier
-                                .padding(start = 12.dp)
-                                .width(2.dp)
-                                .height(12.dp)
-                                .background(colors.royalGold.copy(alpha = 0.5f))
+                        Text(
+                            text = "Diagram",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (showDiagram) Color.Black else colors.inkSecondary,
                         )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (!showDiagram) colors.royalGold else Color.Transparent)
+                            .clickable { showDiagram = false }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Steps",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (!showDiagram) Color.Black else colors.inkSecondary,
+                        )
+                    }
+                }
+            }
+
+            if (showDiagram) {
+                val mermaid = remember(flow) {
+                    com.kaivoflow.core.ai.flowedit.MermaidWorkflowCodec.toMermaid(flow)
+                }
+                MermaidVisualFlowchartCard(
+                    mermaidCode = mermaid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                // Steps visual timeline
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.canvasVoid)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    flow.steps.forEachIndexed { index, step ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (step.isTrigger) colors.royalGold.copy(alpha = 0.2f) else Color(0xFF24242C)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (step.isTrigger) colors.royalGold else colors.inkPrimary,
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = step.name,
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.inkPrimary,
+                                )
+                                Text(
+                                    text = step.type,
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                        if (index < flow.steps.lastIndex) {
+                            Box(
+                                Modifier
+                                    .padding(start = 12.dp)
+                                    .width(2.dp)
+                                    .height(12.dp)
+                                    .background(colors.royalGold.copy(alpha = 0.5f))
+                            )
+                        }
                     }
                 }
             }

@@ -113,7 +113,7 @@ class RecallMemoryTools(
     )
 
     private fun obj(props: Map<String, Any?>, required: List<String> = emptyList()) =
-        mapOf("type" to "object", "properties" to props, "required" to required, "additionalProperties" to false)
+        mapOf("type" to "object", "properties" to props, "required" to required)
     private val str = mapOf("type" to "string")
 
     private fun recallTool() = object : AgentTool {
@@ -157,6 +157,8 @@ class RecallMemoryTools(
         override val parameters: Map<String, Any?> = obj(
             mapOf(
                 "preference" to str,
+                "content" to str,
+                "rule" to str,
                 "category" to mapOf(
                     "type" to "string",
                     "enum" to listOf("preference", "pattern", "rule", "device_rule"),
@@ -167,7 +169,7 @@ class RecallMemoryTools(
         )
 
         override suspend fun execute(arguments: Map<String, Any?>): ToolOutcome {
-            val pref = arguments["preference"]?.toString().orEmpty().trim()
+            val pref = (arguments["preference"] ?: arguments["content"] ?: arguments["rule"] ?: arguments["text"]).toString().orEmpty().trim()
             val cat = arguments["category"]?.toString()?.ifBlank { "preference" } ?: "preference"
 
             if (pref.isBlank()) {

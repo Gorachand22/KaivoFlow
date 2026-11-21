@@ -4,6 +4,7 @@ import android.content.Context
 import com.kaivoflow.core.data.AiEvent
 import com.kaivoflow.core.data.AiEventLog
 import com.kaivoflow.core.data.AtomicFiles
+import com.kaivoflow.core.data.JsonCodec
 import com.kaivoflow.core.data.SecretValueSource
 import com.kaivoflow.core.data.SessionLimits
 import com.kaivoflow.core.data.SessionTextCleaner
@@ -182,6 +183,32 @@ class FileAiSessionRepository @Inject constructor(
                 mObj.put("toolCalls", toolsArr)
             }
 
+            if (msg.flowProposal != null) {
+                mObj.put("flowProposal", JsonCodec.encodeFlow(msg.flowProposal))
+            }
+
+            if (msg.thought != null) {
+                val thoughtObj = JSONObject()
+                thoughtObj.put("durationSec", msg.thought.durationSec)
+                thoughtObj.put("reasoningText", msg.thought.reasoningText ?: JSONObject.NULL)
+                val stepsArr = JSONArray()
+                msg.thought.steps.forEach { s ->
+                    val sObj = JSONObject()
+                    sObj.put("id", s.id)
+                    sObj.put("label", s.label)
+                    sObj.put("inputJson", s.inputJson ?: JSONObject.NULL)
+                    sObj.put("resultJson", s.resultJson ?: JSONObject.NULL)
+                    sObj.put("isSuccess", s.isSuccess)
+                    sObj.put("durationMs", s.durationMs ?: JSONObject.NULL)
+                    sObj.put("subAgentId", s.subAgentId ?: JSONObject.NULL)
+                    sObj.put("subAgentRole", s.subAgentRole ?: JSONObject.NULL)
+                    sObj.put("subAgentStatus", s.subAgentStatus ?: JSONObject.NULL)
+                    stepsArr.put(sObj)
+                }
+                thoughtObj.put("steps", stepsArr)
+                mObj.put("thought", thoughtObj)
+            }
+
             msgsArray.put(mObj)
         }
         root.put("messages", msgsArray)
@@ -239,12 +266,51 @@ class FileAiSessionRepository @Inject constructor(
                     }
                 }
 
+                val flowProposal = if (mObj.has("flowProposal") && !mObj.isNull("flowProposal")) {
+                    runCatching { JsonCodec.decodeFlow(mObj.getString("flowProposal")) }.getOrNull()
+                } else null
+
+                val thought = if (mObj.has("thought") && !mObj.isNull("thought")) {
+                    runCatching {
+                        val tObj = mObj.getJSONObject("thought")
+                        val stepsList = mutableListOf<AiActivityStep>()
+                        val sArr = tObj.optJSONArray("steps")
+                        if (sArr != null) {
+                            for (k in 0 until sArr.length()) {
+                                val stepJson = sArr.optJSONObject(k) ?: continue
+                                stepsList.add(
+                                    AiActivityStep(
+                                        id = stepJson.optString("id", UUID.randomUUID().toString()),
+                                        label = stepJson.optString("label", ""),
+                                        inputJson = if (stepJson.has("inputJson") && !stepJson.isNull("inputJson")) stepJson.getString("inputJson") else null,
+                                        resultJson = if (stepJson.has("resultJson") && !stepJson.isNull("resultJson")) stepJson.getString("resultJson") else null,
+                                        isSuccess = stepJson.optBoolean("isSuccess", true),
+                                        durationMs = if (stepJson.has("durationMs") && !stepJson.isNull("durationMs")) stepJson.getLong("durationMs") else null,
+                                        subAgentId = if (stepJson.has("subAgentId") && !stepJson.isNull("subAgentId")) stepJson.getString("subAgentId") else null,
+                                        subAgentRole = if (stepJson.has("subAgentRole") && !stepJson.isNull("subAgentRole")) stepJson.getString("subAgentRole") else null,
+                                        subAgentStatus = if (stepJson.has("subAgentStatus") && !stepJson.isNull("subAgentStatus")) stepJson.getString("subAgentStatus") else null,
+                                    )
+                                )
+                            }
+                        }
+                        AiThoughtTrace(
+                            durationSec = tObj.optInt("durationSec", 0),
+                            reasoningText = if (tObj.has("reasoningText") && !tObj.isNull("reasoningText")) tObj.getString("reasoningText") else null,
+                            steps = stepsList,
+                            isActive = false,
+                            currentActivity = null,
+                        )
+                    }.getOrNull()
+                } else null
+
                 msgs.add(
                     AiChatMessage(
                         id = mId,
                         sender = sender,
                         text = text,
+                        flowProposal = flowProposal,
                         toolCalls = tools,
+                        thought = thought,
                         timestamp = timestamp,
                         status = runCatching { TurnStatus.valueOf(mObj.optString("status", TurnStatus.Completed.name)) }.getOrDefault(TurnStatus.Completed),
                     )

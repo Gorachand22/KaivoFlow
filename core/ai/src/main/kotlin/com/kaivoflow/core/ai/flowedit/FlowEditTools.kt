@@ -62,8 +62,12 @@ class FlowEditTools(
         }
 
     private fun overview() = T(
-        "get_flow_overview", "Shows the open Flow: its Steps with ids, types, settings and connections.", obj(emptyMap()), ToolRisk.Read,
-    ) { ToolOutcome(redactor.redact(FlowSummary.of(draft.flow))) }
+        "get_flow_overview", "Shows the open Flow: its Steps with ids, types, settings, connections, and visual topology.", obj(emptyMap()), ToolRisk.Read,
+    ) {
+        val summary = FlowSummary.of(draft.flow)
+        val mermaid = if (draft.flow.steps.isNotEmpty()) "\n\n" + MermaidWorkflowCodec.toMermaid(draft.flow, catalog) else ""
+        ToolOutcome(redactor.redact(summary + mermaid))
+    }
 
     private fun listSteps() = T(
         "list_steps", "Lists every Step type you may add, with its settings. Use only these ids.", obj(emptyMap()), ToolRisk.Read,

@@ -142,7 +142,12 @@ class AssistantTurn(
         if (result.outcome != AgentOutcome.Completed && result.text.isBlank() && !draft.changed) {
             return AssistantResult("", null, draft.edits, result.trace, result.usage, result.error?.message ?: "The assistant could not answer.")
         }
-        val shown = FlowProposalParser.visibleText(result.text).ifBlank { if (draft.changed) "Here is the proposed change." else "" }
+        val baseShown = FlowProposalParser.visibleText(result.text).ifBlank { if (draft.changed) "Here is the proposed change." else "" }
+        val shown = if (draft.changed && !baseShown.contains("```mermaid") && draft.flow.steps.isNotEmpty()) {
+            "$baseShown\n\n${MermaidWorkflowCodec.toMermaid(draft.flow, catalog)}"
+        } else {
+            baseShown
+        }
         val proposal: ProposalCheck? = when {
             draft.changed -> {
                 val errors = FlowProposalValidator.validate(draft.flow, base, catalog)

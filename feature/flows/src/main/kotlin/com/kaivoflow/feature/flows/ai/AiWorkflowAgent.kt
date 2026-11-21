@@ -147,6 +147,7 @@ class AiWorkflowAgent @Inject constructor(
 ) {
     internal var clock: () -> Long = System::currentTimeMillis
     internal var tickMs: Long = 1_000L
+    private val episodicStore: com.kaivoflow.core.ai.memory.EpisodicMemoryStore = com.kaivoflow.core.ai.memory.InMemoryEpisodicMemoryStore()
 
     /** The app's own validator, shown as a report. No hand-written per-Step rules, so it cannot drift from the catalog. */
     fun diagnose(flow: Flow): AiDiagnosisReport {
@@ -212,8 +213,18 @@ class AiWorkflowAgent @Inject constructor(
         }
         try {
             val history = chatHistory.dropLast(1).takeLast(40)
-                .filter { it.sender == MessageSender.User || it.status == TurnStatus.Completed }
-                .map { if (it.sender == MessageSender.User) ChatMessage.user(it.text) else ChatMessage.assistant(it.text) }
+                .map { msg ->
+                    if (msg.sender == MessageSender.User) {
+                        ChatMessage.user(msg.text)
+                    } else {
+                        val content = if (msg.status == TurnStatus.Failed) {
+                            "[System notice: Prior turn ended with an error or was stopped early: ${msg.text.take(160)}]"
+                        } else {
+                            msg.text
+                        }
+                        ChatMessage.assistant(content)
+                    }
+                }
             val turnLimits = AgentLimits(
                 maxIterations = 15,
                 maxToolCalls = 40,
@@ -244,6 +255,7 @@ class AiWorkflowAgent @Inject constructor(
                 },
                 userDirectives = preferences.directives,
                 temperature = 0.2,
+                episodicStore = episodicStore,
             )
             lock.withLock { progress() }
             val r = turn.run(prompt, currentFlow, history) { ev ->
