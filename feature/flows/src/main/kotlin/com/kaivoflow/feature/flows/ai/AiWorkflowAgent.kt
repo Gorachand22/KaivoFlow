@@ -75,6 +75,12 @@ data class AiActivityStep(
     val running: Boolean = false,
     /** How long the tool really took. */
     val durationMs: Long? = null,
+    /** ID of the delegated specialist subagent (e.g. 'architecture_designer', 'code_generator', 'flow_debugger'). */
+    val subAgentId: String? = null,
+    /** Human-readable title of the specialist role. */
+    val subAgentRole: String? = null,
+    /** Current state or summary of the subagent task. */
+    val subAgentStatus: String? = null,
 )
 
 data class AiThoughtTrace(

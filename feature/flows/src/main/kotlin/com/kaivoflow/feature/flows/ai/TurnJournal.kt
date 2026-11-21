@@ -42,6 +42,8 @@ class TurnJournal(
             is AgentEvent.Notice -> write("notice", TurnJson.obj("kind" to e.kind.name, "message" to e.message))
             is AgentEvent.StepFinished -> write("step", TurnJson.obj("iteration" to e.iteration, "finish" to e.finish.name, "model" to e.model, "tokensIn" to e.usage.promptTokens, "tokensOut" to e.usage.completionTokens))
             is AgentEvent.Error -> write("error", TurnJson.obj("code" to e.error.code, "message" to e.error.message, "status" to e.error.status, "attempts" to e.error.attempts))
+            is AgentEvent.SubAgentStarted -> write("subagent_started", TurnJson.obj("task" to e.taskName, "subagent" to e.subAgentId, "goal" to e.goal))
+            is AgentEvent.SubAgentCompleted -> write("subagent_completed", TurnJson.obj("task" to e.taskName, "subagent" to e.subAgentId, "status" to e.status, "durationMs" to e.durationMs, "editsApplied" to e.editsApplied))
             else -> Unit
         }
     }

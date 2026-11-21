@@ -48,6 +48,31 @@ sealed interface AgentEvent {
 
     data class Notice(val kind: NoticeKind, val message: String) : AgentEvent
 
+    /** A delegated specialist subagent has started execution in an isolated context. */
+    data class SubAgentStarted(
+        val taskName: String,
+        val subAgentId: String,
+        val goal: String,
+        val startedAtMs: Long = System.currentTimeMillis(),
+    ) : AgentEvent
+
+    /** Live progress update from an active specialist subagent. */
+    data class SubAgentProgress(
+        val taskName: String,
+        val subAgentId: String,
+        val activity: String,
+    ) : AgentEvent
+
+    /** A delegated specialist subagent has finished execution. */
+    data class SubAgentCompleted(
+        val taskName: String,
+        val subAgentId: String,
+        val status: String,
+        val durationMs: Long,
+        val editsApplied: Int = 0,
+        val error: String? = null,
+    ) : AgentEvent
+
     data class Error(val error: AgentError) : AgentEvent
 
     /** Always the last event of a run that was not cancelled. */

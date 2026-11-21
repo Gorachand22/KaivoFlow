@@ -64,6 +64,14 @@ object AssistantTurnReducer {
         else -> "$name >"
     }
 
+    fun subAgentRoleTitle(id: String): String = when (id) {
+        "architecture_designer" -> "Architecture Designer"
+        "code_generator" -> "JavaScript & Expressions Specialist"
+        "flow_debugger" -> "Diagnostics Specialist"
+        "inline" -> "Inline Specialist"
+        else -> id.split('_', '-').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+    }
+
     fun reduce(s: TurnState, e: AgentEvent, now: Long): TurnState = when (e) {
         is AgentEvent.RunStarted -> {
             val second = s.runs >= 1
@@ -154,6 +162,66 @@ object AssistantTurnReducer {
         }
 
         is AgentEvent.UsageUpdate -> s.copy(usage = e.usage, cost = e.cost)
+
+        is AgentEvent.SubAgentStarted -> {
+            val role = subAgentRoleTitle(e.subAgentId)
+            val stepId = "subagent-${e.subAgentId}-${s.nextId}"
+            val step = AiActivityStep(
+                id = stepId,
+                label = "Delegated to $role: \"${e.taskName}\"",
+                inputJson = "Goal: ${e.goal}",
+                running = true,
+                subAgentId = e.subAgentId,
+                subAgentRole = role,
+                subAgentStatus = "Running",
+            )
+            addStep(s, step).copy(activity = "Specialist $role is working on ${e.taskName}...")
+        }
+
+        is AgentEvent.SubAgentProgress -> {
+            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
+            if (step != null) {
+                updateStep(s, step.id) {
+                    it.copy(subAgentStatus = e.activity)
+                }.copy(activity = "${step.subAgentRole ?: e.subAgentId}: ${e.activity}")
+            } else {
+                s.copy(activity = "${e.subAgentId}: ${e.activity}")
+            }
+        }
+
+        is AgentEvent.SubAgentCompleted -> {
+            val role = subAgentRoleTitle(e.subAgentId)
+            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
+                ?: s.steps.lastOrNull { it.subAgentId == e.subAgentId }
+            val isSuccess = e.status == "completed"
+            val statusSummary = if (isSuccess) "Completed (${e.editsApplied} edit(s) applied)" else "Failed: ${e.error}"
+            val resultSummary = buildString {
+                appendLine("Status: ${e.status}")
+                appendLine("Duration: ${e.durationMs}ms")
+                appendLine("Edits Applied: ${e.editsApplied}")
+                if (e.error != null) {
+                    appendLine("Error: ${e.error}")
+                }
+            }.trim()
+
+            if (step != null) {
+                updateStep(s, step.id) {
+                    it.copy(
+                        running = false,
+                        isSuccess = isSuccess,
+                        durationMs = e.durationMs,
+                        subAgentStatus = statusSummary,
+                        resultJson = resultSummary,
+                    )
+                }.copy(
+                    activity = if (isSuccess) "$role finished in ${e.durationMs}ms" else "$role failed",
+                )
+            } else {
+                s.copy(
+                    activity = if (isSuccess) "$role finished" else "$role failed",
+                )
+            }
+        }
 
         is AgentEvent.Notice -> {
             val ok = e.kind == NoticeKind.Retry || e.kind == NoticeKind.Fallback || e.kind == NoticeKind.Continue

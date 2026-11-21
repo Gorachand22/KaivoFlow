@@ -174,78 +174,87 @@ fun AiThoughtBlock(
                     val isStepExpanded = expandedSteps[step.id] ?: false
                     val hasPayload = !step.inputJson.isNullOrBlank() || !step.resultJson.isNullOrBlank()
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = hasPayload) {
-                                expandedSteps[step.id] = !isStepExpanded
-                            }
-                            .padding(vertical = 4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
+                    if (step.subAgentId != null) {
+                        SubAgentStepCard(
+                            step = step,
+                            isExpanded = isStepExpanded,
+                            pulseAlpha = pulseAlpha,
+                            onToggleExpand = { expandedSteps[step.id] = !isStepExpanded },
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = hasPayload) {
+                                    expandedSteps[step.id] = !isStepExpanded
+                                }
+                                .padding(vertical = 4.dp),
                         ) {
-                            // Timeline dot
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (step.isSuccess) colors.royalGold else colors.statusError),
-                            )
-
-                            Spacer(Modifier.width(10.dp))
-
-                            Text(
-                                text = step.label,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                color = colors.inkPrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-
-                            if (hasPayload) {
-                                Icon(
-                                    KaivoIcons.icon("zap"),
-                                    contentDescription = null,
-                                    tint = colors.royalGold.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(11.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    KaivoIcons.icon(if (isStepExpanded) "chevron_up" else "chevron_down"),
-                                    contentDescription = if (isStepExpanded) "Hide payload" else "Show payload",
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                        }
-
-                        // Expandable Green/Cyan Monospaced JSON Payload Accordion
-                        AnimatedVisibility(
-                            visible = isStepExpanded && hasPayload,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, top = 6.dp, bottom = 4.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                if (!step.inputJson.isNullOrBlank()) {
-                                    JsonPayloadCard(
-                                        title = null,
-                                        jsonContent = step.inputJson,
-                                        accentColor = Color(0xFF22C55E), // Emerald Green
+                                // Timeline dot
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (step.isSuccess) colors.royalGold else colors.statusError),
+                                )
+
+                                Spacer(Modifier.width(10.dp))
+
+                                Text(
+                                    text = step.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+
+                                if (hasPayload) {
+                                    Icon(
+                                        KaivoIcons.icon("zap"),
+                                        contentDescription = null,
+                                        tint = colors.royalGold.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        KaivoIcons.icon(if (isStepExpanded) "chevron_up" else "chevron_down"),
+                                        contentDescription = if (isStepExpanded) "Hide payload" else "Show payload",
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(12.dp),
                                     )
                                 }
+                            }
 
-                                if (!step.resultJson.isNullOrBlank()) {
-                                    Spacer(Modifier.height(4.dp))
-                                    JsonPayloadCard(
-                                        title = null,
-                                        jsonContent = step.resultJson,
-                                        accentColor = Color(0xFF38BDF8), // Cyan / Sky Blue
-                                    )
+                            // Expandable Green/Cyan Monospaced JSON Payload Accordion
+                            AnimatedVisibility(
+                                visible = isStepExpanded && hasPayload,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, top = 6.dp, bottom = 4.dp),
+                                ) {
+                                    if (!step.inputJson.isNullOrBlank()) {
+                                        JsonPayloadCard(
+                                            title = null,
+                                            jsonContent = step.inputJson,
+                                            accentColor = Color(0xFF22C55E), // Emerald Green
+                                        )
+                                    }
+
+                                    if (!step.resultJson.isNullOrBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        JsonPayloadCard(
+                                            title = null,
+                                            jsonContent = step.resultJson,
+                                            accentColor = Color(0xFF38BDF8), // Cyan / Sky Blue
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -302,6 +311,177 @@ private fun JsonPayloadCard(
                 ),
                 color = accentColor,
             )
+        }
+    }
+}
+
+@Composable
+private fun SubAgentStepCard(
+    step: AiActivityStep,
+    isExpanded: Boolean,
+    pulseAlpha: Float,
+    onToggleExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = KaivoTheme.colors
+    val hasPayload = !step.inputJson.isNullOrBlank() || !step.resultJson.isNullOrBlank()
+    val isRunning = step.running
+
+    val iconKey = when (step.subAgentId) {
+        "architecture_designer" -> "route"
+        "code_generator" -> "code"
+        "flow_debugger" -> "search"
+        else -> "auto_awesome"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfaceCard.copy(alpha = 0.8f))
+            .border(1.dp, if (isRunning) colors.royalGold.copy(alpha = 0.5f) else colors.hairline, RoundedCornerShape(8.dp))
+            .clickable(enabled = hasPayload, onClick = onToggleExpand)
+            .padding(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            // Specialist Icon
+            Icon(
+                KaivoIcons.icon(iconKey),
+                contentDescription = null,
+                tint = colors.royalGold,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+
+            // Role Badge
+            Text(
+                text = step.subAgentRole ?: "Specialist",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = colors.royalGold,
+            )
+
+            Spacer(Modifier.width(8.dp))
+
+            // Running or Completed Pill
+            if (isRunning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.royalGold.copy(alpha = 0.15f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.royalGold)
+                            .alpha(pulseAlpha),
+                    )
+                    Text(
+                        text = "Working...",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = colors.royalGold,
+                    )
+                }
+            } else if (step.isSuccess) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF22C55E).copy(alpha = 0.12f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        KaivoIcons.icon("check"),
+                        contentDescription = null,
+                        tint = Color(0xFF22C55E),
+                        modifier = Modifier.size(10.dp),
+                    )
+                    Text(
+                        text = "${step.durationMs ?: 0}ms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Color(0xFF22C55E),
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.statusError.copy(alpha = 0.12f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        KaivoIcons.icon("error"),
+                        contentDescription = null,
+                        tint = colors.statusError,
+                        modifier = Modifier.size(10.dp),
+                    )
+                    Text(
+                        text = "Failed",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = colors.statusError,
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (hasPayload) {
+                Icon(
+                    KaivoIcons.icon(if (isExpanded) "chevron_up" else "chevron_down"),
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        // Subagent task description / subline
+        val subline = step.subAgentStatus ?: step.label
+        Text(
+            text = subline,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = colors.inkPrimary,
+            modifier = Modifier.padding(top = 4.dp, start = 22.dp),
+        )
+
+        // Expandable Payload
+        AnimatedVisibility(
+            visible = isExpanded && hasPayload,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            ) {
+                if (!step.inputJson.isNullOrBlank()) {
+                    JsonPayloadCard(
+                        title = "DELEGATED GOAL",
+                        jsonContent = step.inputJson,
+                        accentColor = Color(0xFF22C55E),
+                    )
+                }
+                if (!step.resultJson.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    JsonPayloadCard(
+                        title = "SPECIALIST RESULT",
+                        jsonContent = step.resultJson,
+                        accentColor = Color(0xFF38BDF8),
+                    )
+                }
+            }
         }
     }
 }

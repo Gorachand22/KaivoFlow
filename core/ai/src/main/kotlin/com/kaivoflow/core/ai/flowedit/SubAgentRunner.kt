@@ -101,6 +101,43 @@ class SubAgentRunner(
         }
 
         val editsBefore = draft.editCount()
+        val startedAt = System.currentTimeMillis()
+
+        onChildEvent?.invoke(
+            AgentEvent.SubAgentStarted(
+                taskName = taskName,
+                subAgentId = spec.id,
+                goal = goal,
+                startedAtMs = startedAt,
+            ),
+        )
+
+        val childEventRelay: suspend (AgentEvent) -> Unit = { childEv ->
+            when (childEv) {
+                is AgentEvent.ToolRunning -> {
+                    onChildEvent?.invoke(
+                        AgentEvent.SubAgentProgress(
+                            taskName = taskName,
+                            subAgentId = spec.id,
+                            activity = "Running ${childEv.name}...",
+                        ),
+                    )
+                }
+                is AgentEvent.ToolFinished -> {
+                    onChildEvent?.invoke(
+                        AgentEvent.SubAgentProgress(
+                            taskName = taskName,
+                            subAgentId = spec.id,
+                            activity = "${childEv.name} finished (${childEv.durationMs}ms)",
+                        ),
+                    )
+                }
+                is AgentEvent.ThinkingDelta -> {
+                    onChildEvent?.invoke(childEv)
+                }
+                else -> Unit
+            }
+        }
 
         return try {
             val res = childLoop.run(
@@ -108,13 +145,14 @@ class SubAgentRunner(
                 task = "Accomplish delegated task '$taskName': $goal",
                 untrustedData = AssistantPrompt.flowContext(draft.flow, redactor),
                 memoryKey = memoryKey,
-                onEvent = onChildEvent,
+                onEvent = childEventRelay,
             )
 
             val editsAfter = draft.editCount()
             val editsApplied = (editsAfter - editsBefore).coerceAtLeast(0)
+            val durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
 
-            if (res.outcome == AgentOutcome.Completed || res.text.isNotBlank()) {
+            val outcome = if (res.outcome == AgentOutcome.Completed || res.text.isNotBlank()) {
                 SubAgentOutcome(
                     status = "completed",
                     taskName = taskName,
@@ -132,17 +170,44 @@ class SubAgentRunner(
                     error = res.error?.message ?: "Subagent stopped early with outcome: ${res.outcome}",
                 )
             }
+
+            onChildEvent?.invoke(
+                AgentEvent.SubAgentCompleted(
+                    taskName = taskName,
+                    subAgentId = spec.id,
+                    status = outcome.status,
+                    durationMs = durationMs,
+                    editsApplied = outcome.editsApplied,
+                    error = outcome.error,
+                ),
+            )
+            outcome
         } catch (e: Exception) {
             val editsAfter = draft.editCount()
             val editsApplied = (editsAfter - editsBefore).coerceAtLeast(0)
-            SubAgentOutcome(
+            val durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            val safeErr = redactor.redact(e.message ?: e::class.java.simpleName)
+
+            val outcome = SubAgentOutcome(
                 status = "failed",
                 taskName = taskName,
                 subAgentId = spec.id,
                 answer = "",
                 editsApplied = editsApplied,
-                error = redactor.redact(e.message ?: e::class.java.simpleName),
+                error = safeErr,
             )
+
+            onChildEvent?.invoke(
+                AgentEvent.SubAgentCompleted(
+                    taskName = taskName,
+                    subAgentId = spec.id,
+                    status = "failed",
+                    durationMs = durationMs,
+                    editsApplied = editsApplied,
+                    error = safeErr,
+                ),
+            )
+            outcome
         }
     }
 }

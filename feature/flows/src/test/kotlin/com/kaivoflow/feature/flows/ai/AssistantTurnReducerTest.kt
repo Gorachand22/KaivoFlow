@@ -214,5 +214,57 @@ class AssistantTurnReducerTest {
         assertNotNull(TurnJson.pretty(mapOf("k" to listOf(mapOf("z" to 1)))))
     }
 
+    @Test fun `subagent delegation lifecycle creates running specialist card, tracks progress and completes`() {
+        feed(
+            AgentEvent.StepStarted(1),
+            AgentEvent.SubAgentStarted(
+                taskName = "design_branching",
+                subAgentId = "architecture_designer",
+                goal = "Add battery trigger and conditional notification",
+            ),
+        )
+
+        var step = live().thought!!.steps.single()
+        assertTrue(step.running)
+        assertEquals("architecture_designer", step.subAgentId)
+        assertEquals("Architecture Designer", step.subAgentRole)
+        assertEquals("Running", step.subAgentStatus)
+        assertEquals("Goal: Add battery trigger and conditional notification", step.inputJson)
+        assertTrue(live().thought!!.currentActivity!!.contains("Architecture Designer"))
+
+        // Progress update
+        feed(
+            AgentEvent.SubAgentProgress(
+                taskName = "design_branching",
+                subAgentId = "architecture_designer",
+                activity = "Connecting flow.if to device.notify...",
+            ),
+        )
+
+        step = live().thought!!.steps.single()
+        assertEquals("Connecting flow.if to device.notify...", step.subAgentStatus)
+        assertTrue(live().thought!!.currentActivity!!.contains("Connecting flow.if to device.notify"))
+
+        // Completion
+        feed(
+            AgentEvent.SubAgentCompleted(
+                taskName = "design_branching",
+                subAgentId = "architecture_designer",
+                status = "completed",
+                durationMs = 1_450L,
+                editsApplied = 2,
+            ),
+        )
+
+        step = live().thought!!.steps.single()
+        assertFalse(step.running)
+        assertTrue(step.isSuccess)
+        assertEquals(1_450L, step.durationMs)
+        assertEquals("Completed (2 edit(s) applied)", step.subAgentStatus)
+        assertTrue(step.resultJson!!.contains("Status: completed"))
+        assertTrue(step.resultJson!!.contains("Edits Applied: 2"))
+        assertTrue(live().thought!!.currentActivity!!.contains("finished in 1450ms"))
+    }
+
     private fun result() = com.kaivoflow.core.ai.AgentResult(AgentOutcome.Completed, "", null, Usage(), 1, 0, emptyList(), null, null)
 }
