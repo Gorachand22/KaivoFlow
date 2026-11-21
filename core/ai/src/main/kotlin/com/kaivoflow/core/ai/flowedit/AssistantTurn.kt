@@ -49,6 +49,7 @@ class AssistantTurn(
     private val userDirectives: List<String> = emptyList(),
     private val temperature: Double = 0.2,
     private val skillRegistry: SkillRegistry = SkillRegistry(),
+    private val subAgentRegistry: SubAgentRegistry = SubAgentRegistry.defaultRegistry(),
 ) {
     /**
      * [history] is the earlier conversation as plain text turns, oldest first. [onEvent] receives the loop's real events
@@ -75,7 +76,24 @@ class AssistantTurn(
         val start = base ?: Flow(id = newId(), name = "New Flow", createdAt = clock(), updatedAt = clock())
         val draft = FlowDraft(base, start, newId, clock)
         val extraTools = extraToolsProvider?.invoke(draft).orEmpty()
-        val tools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools()).distinctBy { it.name }
+        val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools()).distinctBy { it.name }
+
+        val subAgentRunner = SubAgentRunner(
+            model = model,
+            catalog = catalog,
+            redactor = redactor,
+            parentLimits = limits,
+            temperature = temperature,
+        )
+        val delegateTool = DelegateSubAgentTool(
+            registry = subAgentRegistry,
+            runner = subAgentRunner,
+            draft = draft,
+            toolsProvider = { baseTools },
+            redactor = redactor,
+            onChildEvent = onEvent,
+        )
+        val tools = (baseTools + delegateTool).distinctBy { it.name }
         val store = InMemoryStore()
         val memory = WindowMemory(store, maxMessages = 16, redactor = redactor)
         val key = "assistant"
