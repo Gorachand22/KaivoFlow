@@ -146,7 +146,7 @@ class ModelException(
     val providerCode: String? = null,
     val attempts: Int = 1,
 ) : KaivoException(message) {
-    /** Whether trying the same call again can succeed (n8n-style classification, see [ModelErrors]). */
+    /** Whether trying the same call again can succeed. */
     val retryable: Boolean get() = ModelErrors.isRetryable(this)
 
     /** One short sentence telling the person what to do next. */

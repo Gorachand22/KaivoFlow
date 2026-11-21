@@ -4,6 +4,7 @@ import com.kaivoflow.core.ai.AgentEvent
 import com.kaivoflow.core.ai.AgentLimits
 import com.kaivoflow.core.ai.AgentLoop
 import com.kaivoflow.core.ai.AgentOutcome
+import com.kaivoflow.core.ai.AgentTool
 import com.kaivoflow.core.ai.ApprovalCallback
 import com.kaivoflow.core.ai.ApprovalHost
 import com.kaivoflow.core.ai.ApprovalPolicy
@@ -16,6 +17,7 @@ import com.kaivoflow.core.ai.ToolRegistry
 import com.kaivoflow.core.ai.ToolTrace
 import com.kaivoflow.core.ai.Usage
 import com.kaivoflow.core.ai.WindowMemory
+import com.kaivoflow.core.ai.skills.SkillRegistry
 import com.kaivoflow.core.model.Flow
 
 data class AssistantResult(
@@ -43,6 +45,10 @@ class AssistantTurn(
     private val paramCheck: (String, Map<String, Any?>) -> List<String> = { _, _ -> emptyList() },
     private val newId: () -> String = { java.util.UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val extraToolsProvider: ((FlowDraft) -> List<AgentTool>)? = null,
+    private val userDirectives: List<String> = emptyList(),
+    private val temperature: Double = 0.2,
+    private val skillRegistry: SkillRegistry = SkillRegistry(),
 ) {
     /**
      * [history] is the earlier conversation as plain text turns, oldest first. [onEvent] receives the loop's real events
@@ -68,7 +74,8 @@ class AssistantTurn(
 
         val start = base ?: Flow(id = newId(), name = "New Flow", createdAt = clock(), updatedAt = clock())
         val draft = FlowDraft(base, start, newId, clock)
-        val tools = FlowEditTools(draft, catalog, redactor, paramCheck).all
+        val extraTools = extraToolsProvider?.invoke(draft).orEmpty()
+        val tools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools()).distinctBy { it.name }
         val store = InMemoryStore()
         val memory = WindowMemory(store, maxMessages = 16, redactor = redactor)
         val key = "assistant"
@@ -82,14 +89,18 @@ class AssistantTurn(
             limits = limits,
             memory = memory,
             redactor = redactor,
-            temperature = 0.2,
+            temperature = temperature,
         )
 
-        val instructions = if (intent == PromptIntent.Knowledge) {
+        val directivesSection = if (userDirectives.isNotEmpty()) {
+            "\n\nUSER DIRECTIVES & PREFERENCES:\n" + userDirectives.joinToString("\n") { "- $it" }
+        } else ""
+
+        val instructions = (if (intent == PromptIntent.Knowledge) {
             "${AssistantPrompt.instructions(catalog)}\n\nNOTE: The user is asking a conceptual, explanatory, or diagnostic question. Answer clearly and informatively in plain language. Do not make unwanted workflow edits unless the user explicitly requested them."
         } else {
             AssistantPrompt.instructions(catalog)
-        }
+        }) + directivesSection
 
         var result = loop.run(instructions, prompt, AssistantPrompt.flowContext(base, redactor), key, onEvent)
 

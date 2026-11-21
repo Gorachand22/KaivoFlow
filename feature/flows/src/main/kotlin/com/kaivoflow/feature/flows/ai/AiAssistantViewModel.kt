@@ -8,6 +8,7 @@ import com.kaivoflow.core.data.FlowRepository
 import com.kaivoflow.core.ai.ApprovalRelay
 import com.kaivoflow.core.ai.flowedit.ApplyPlan
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
+import com.kaivoflow.core.ai.flowedit.FlowSummary
 import com.kaivoflow.core.ai.flowedit.ProposalApply
 import com.kaivoflow.core.engine.HttpGateway
 import com.kaivoflow.core.model.CredentialItem
@@ -51,6 +52,7 @@ data class AiAssistantUiState(
     val savedSessions: List<AiSession> = emptyList(),
     val savedCredentials: List<CredentialItem> = emptyList(),
     val activeSessionId: String = UUID.randomUUID().toString(),
+    val preferences: AiPreferences = AiPreferences(),
     /** The last proposal the person applied, so the card can offer Undo. Null after Undo or when nothing was applied. */
     val lastApplied: AppliedRevision? = null,
 )
@@ -74,6 +76,7 @@ class AiAssistantViewModel @Inject constructor(
     private val vault: CredentialVaultBridge,
     /** Screens attach to this to show approve/deny cards for tools that act on the world. */
     val approvalRelay: ApprovalRelay,
+    private val preferencesStore: AiPreferencesStore,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -93,11 +96,24 @@ class AiAssistantViewModel @Inject constructor(
     private var stopRequested = false
 
     init {
+        observePreferences()
         recoverInterruptedTurns()
         observeCredentials()
         loadProviderConfig()
         observeSavedSessions()
         initSession(flowId)
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            preferencesStore.preferences.collect { prefs ->
+                _uiState.update { it.copy(preferences = prefs) }
+            }
+        }
+    }
+
+    fun updatePreferences(newPrefs: AiPreferences) {
+        preferencesStore.update { newPrefs }
     }
 
     private fun observeCredentials() {
@@ -127,7 +143,22 @@ class AiAssistantViewModel @Inject constructor(
     private fun observeSavedSessions() {
         viewModelScope.launch {
             aiSessionRepository.observeSessions().collect { list ->
-                _uiState.update { it.copy(savedSessions = list) }
+                _uiState.update { state ->
+                    val updated = state.copy(savedSessions = list)
+                    if (state.messages.isEmpty() && list.isNotEmpty()) {
+                        val session = if (!flowId.isNullOrBlank()) {
+                            list.firstOrNull { it.flowId == flowId }
+                        } else {
+                            list.firstOrNull()
+                        }
+                        if (session != null && session.messages.isNotEmpty()) {
+                            updated.copy(
+                                activeSessionId = session.id,
+                                messages = session.messages,
+                            )
+                        } else updated
+                    } else updated
+                }
             }
         }
     }
@@ -492,6 +523,16 @@ class AiAssistantViewModel @Inject constructor(
         }
     }
 
+    fun attachWorkflowAndDiagnosticsContext() {
+        val flow = _uiState.value.currentFlow
+        val flowText = if (flow != null) FlowSummary.of(flow) else "No workflow is currently open."
+        val content = buildString {
+            appendLine("Current Workflow Context:")
+            appendLine(flowText)
+        }
+        attachContextSnippet("Workflow Spec & Diagnostics", content)
+    }
+
     fun clearAttachedContext() {
         _uiState.update { it.copy(attachedContextSnippet = null) }
     }
@@ -502,7 +543,15 @@ class AiAssistantViewModel @Inject constructor(
     }
 
     fun clearChat() {
-        afterTurnStops { initSession(flowId) }
+        afterTurnStops {
+            _uiState.update {
+                it.copy(
+                    activeSessionId = UUID.randomUUID().toString(),
+                    messages = emptyList(),
+                    activeProposedFlow = null,
+                )
+            }
+        }
     }
 
     private fun initSession(targetFlowId: String?) {
@@ -565,6 +614,7 @@ class AiAssistantViewModel @Inject constructor(
                     chatHistory = updatedMessages.dropLast(1),
                     messageId = streamingAssistantId,
                     journal = { kind, payload -> aiSessionRepository.appendEvent(sessionId, kind, payload) },
+                    preferences = _uiState.value.preferences,
                 ).conflate().collect { event ->
                     when (event) {
                         is AgentStreamEvent.Progress -> {

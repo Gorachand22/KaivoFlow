@@ -1,6 +1,7 @@
 package com.kaivoflow.feature.flows.ai
 
 import com.kaivoflow.core.ai.AgentEvent
+import com.kaivoflow.core.ai.AgentLimits
 import com.kaivoflow.core.ai.ApprovalRelay
 import com.kaivoflow.core.ai.PriceTable
 import com.kaivoflow.core.ai.ChatMessage
@@ -9,8 +10,12 @@ import com.kaivoflow.core.ai.ProviderEndpoints
 import com.kaivoflow.core.ai.Redactor
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
 import com.kaivoflow.core.ai.flowedit.AssistantTurn
+import com.kaivoflow.core.data.CredentialRepository
+import com.kaivoflow.core.data.FlowRepository
+import com.kaivoflow.core.data.RunRepository
 import com.kaivoflow.core.engine.IssueSeverity as EngineSeverity
 import com.kaivoflow.core.model.Flow
+import com.kaivoflow.core.work.FlowEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -128,6 +133,11 @@ class AiWorkflowAgent @Inject constructor(
     private val catalog: AssistantCatalog,
     private val approvals: ApprovalRelay,
     private val usage: AssistantUsageRecorder,
+    private val flowRepository: FlowRepository? = null,
+    private val runRepository: RunRepository? = null,
+    private val flowEngine: FlowEngine? = null,
+    private val credentialRepository: CredentialRepository? = null,
+    private val sessionRepository: AiSessionRepository? = null,
 ) {
     internal var clock: () -> Long = System::currentTimeMillis
     internal var tickMs: Long = 1_000L
@@ -163,6 +173,7 @@ class AiWorkflowAgent @Inject constructor(
         config: AiProviderConfig,
         chatHistory: List<AiChatMessage>,
         messageId: String = UUID.randomUUID().toString(),
+        preferences: AiPreferences = AiPreferences(),
         journal: TurnJournalSink = TurnJournalSink.None,
     ): CoroutineFlow<AgentStreamEvent> = channelFlow {
         if (!config.isConfigured) {
@@ -194,12 +205,40 @@ class AiWorkflowAgent @Inject constructor(
             }
         }
         try {
-            val history = chatHistory.dropLast(1).takeLast(8)
+            val history = chatHistory.dropLast(1).takeLast(40)
                 .filter { it.sender == MessageSender.User || it.status == TurnStatus.Completed }
                 .map { if (it.sender == MessageSender.User) ChatMessage.user(it.text) else ChatMessage.assistant(it.text) }
-            val turn = AssistantTurn(client, catalog, approvals, redactor, paramCheck = { name, params ->
-                ExpressionGuard.check(params, name).map { "${it.where}: ${it.message}" }
-            })
+            val turnLimits = AgentLimits(
+                maxIterations = 15,
+                maxToolCalls = 40,
+                maxTotalTokens = 80_000,
+                maxWallMs = 120_000,
+                maxOutputTokens = 4_096,
+            )
+            val turn = AssistantTurn(
+                model = client,
+                catalog = catalog,
+                approvals = approvals,
+                redactor = redactor,
+                limits = turnLimits,
+                paramCheck = { name, params ->
+                    ExpressionGuard.check(params, name).map { "${it.where}: ${it.message}" }
+                },
+                extraToolsProvider = { d ->
+                    AssistantEnvironmentTools(
+                        draft = d,
+                        flowRepository = flowRepository,
+                        runRepository = runRepository,
+                        flowEngine = flowEngine,
+                        credentialRepository = credentialRepository,
+                        sessionRepository = sessionRepository,
+                        catalog = catalog,
+                        redactor = redactor,
+                    ).all
+                },
+                userDirectives = preferences.directives,
+                temperature = 0.2,
+            )
             lock.withLock { progress() }
             val r = turn.run(prompt, currentFlow, history) { ev ->
                 lock.withLock {
@@ -245,9 +284,10 @@ class AiWorkflowAgent @Inject constructor(
         currentFlow: Flow?,
         config: AiProviderConfig,
         chatHistory: List<AiChatMessage>,
+        preferences: AiPreferences = AiPreferences(),
     ): AiChatMessage {
         var result: AiChatMessage? = null
-        executeTurnStream(prompt, currentFlow, config, chatHistory).collect { event ->
+        executeTurnStream(prompt, currentFlow, config, chatHistory, preferences = preferences).collect { event ->
             when (event) {
                 is AgentStreamEvent.Finished -> result = event.finalMessage
                 is AgentStreamEvent.Error -> result = event.errorMessage

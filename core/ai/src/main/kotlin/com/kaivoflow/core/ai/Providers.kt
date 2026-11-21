@@ -52,7 +52,7 @@ internal class WireCall(val url: String, val headers: Map<String, String>, val b
 
 /**
  * Shared request plumbing: endpoint check, no redirects, status mapping with the error taxonomy, retry with
- * n8n-style classification, redacted errors, and the streaming loop. Adapters only build the request, read a
+ * classification, redacted errors, and the streaming loop. Adapters only build the request, read a
  * finished reply and provide a stream accumulator.
  */
 internal abstract class HttpModelClient(private val http: HttpGateway, protected val config: ModelConfig) : ChatModelClient {

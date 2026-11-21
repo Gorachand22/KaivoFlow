@@ -52,9 +52,15 @@ class SkillRegistryTest {
         val registry = SkillRegistry()
         val tools = registry.createTools()
         val loadTool = tools.first { it.name == "load_skill" }
+        val listTool = tools.first { it.name == "list_skills" }
 
-        val res = loadTool.execute(mapOf("skillId" to "workflow-builder"))
+        val listRes = listTool.execute(emptyMap())
+        assertFalse(listRes.isError)
+        assertTrue(listRes.text.contains("workflow-builder"))
+        assertTrue(listRes.text.contains("debugging-executions"))
+
+        val res = loadTool.execute(mapOf("skillId" to "debugging-executions"))
         assertFalse(res.isError)
-        assertTrue(res.text.contains("Workflow Builder"))
+        assertTrue(res.text.contains("Evidence-First Principle"))
     }
 }

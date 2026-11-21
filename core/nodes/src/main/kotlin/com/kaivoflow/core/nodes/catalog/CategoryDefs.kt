@@ -71,10 +71,6 @@ object CategoryDefs {
         "security.crypto" to p("security/crypto"),
         "security.totp" to p("security/auth"),
         "code.javascript" to p("code/script"),
-        // 3.4 AI (legacy trio, replaced later)
-        "ai.chat" to p("ai/chains", lifecycle = Lifecycle.Legacy),
-        "ai.extract" to p("ai/chains", lifecycle = Lifecycle.Legacy),
-        "ai.classify" to p("ai/chains", lifecycle = Lifecycle.Legacy),
         // 3.4 AI family (phase 3E): the real Agent and its building blocks
         "ai.agent" to p("ai/agents"),
         "ai.chat_model" to p("ai/models"),
@@ -126,6 +122,9 @@ object CategoryDefs {
 object CatalogAliases {
     val renames: Map<String, String> = mapOf(
         "trigger.manual" to "spark.manual",
+        "ai.chat" to "ai.basic_chain",
+        "ai.extract" to "ai.basic_chain",
+        "ai.classify" to "ai.basic_chain",
         "trigger.schedule" to "spark.schedule",
         "trigger.webhook" to "spark.webhook",
         "trigger.share" to "spark.share",

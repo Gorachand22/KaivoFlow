@@ -4,7 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * Error taxonomy and retry rules for model calls. Behaviour follows n8n's model nodes (studied, own code):
+ * Error taxonomy and retry rules for model calls.
  * never retry a cancel; never retry 400, 401, 402, 403, 404, 405, 406, 407, 409, 413; a 429 stops when the
  * provider says the quota or plan is used up or asks for a wait over [RetryPolicy.maxRetryAfterMs], otherwise it
  * is retried and waits for the provider's hint; everything else (5xx, network, timeout) is retried with

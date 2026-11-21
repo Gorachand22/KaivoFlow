@@ -8,8 +8,6 @@ import com.kaivoflow.core.engine.StepExecutor
 import com.kaivoflow.core.engine.StepResult
 import com.kaivoflow.core.engine.Values
 import com.kaivoflow.core.model.StepNode
-import com.kaivoflow.core.nodes.ai.chains.AiChatNode
-import com.kaivoflow.core.nodes.ai.chains.AiExtractNode
 import com.kaivoflow.core.nodes.app.messaging.TelegramNode
 import com.kaivoflow.core.nodes.app.productivity.GoogleSheetsNode
 import com.kaivoflow.core.nodes.code.script.CodeNode
@@ -321,127 +319,6 @@ class NodeExecutorTest {
         assertNull(json["old"])
         assertNull(json["junk"])
         assertEquals(2, json["keep"])
-    }
-
-    // ---------------------------------------------------------------- AI
-    @Test
-    fun `ai chat builds an openai-compatible request and stores the answer`() = runBlocking {
-        val http = RecordingHttp()
-        http.responder = {
-            HttpResponseSpec(
-                status = 200,
-                body = mapOf("choices" to listOf(mapOf("message" to mapOf("content" to "Spent 1250 on coffee"))), "usage" to mapOf("total_tokens" to 42)),
-            )
-        }
-        val result = AiChatNode().execute(
-            ctx(
-                stepOf(
-                    "ai.chat",
-                    params = mapOf(
-                        "provider" to "openai",
-                        "credential" to "cred-1",
-                        "model" to "gpt-4o-mini",
-                        "prompt" to "Summarise: {{ \$json.text }}",
-                        "outputField" to "answer",
-                    ),
-                ),
-                listOf(item("text" to "debited 1250 at cafe")),
-                http = http,
-            )
-        )
-        val request = http.requests.single()
-        assertEquals("https://api.openai.com/v1/chat/completions", request.url)
-        assertEquals("Bearer test-token", request.headers["Authorization"])
-        assertEquals("gpt-4o-mini", Values.deepGet(request.body, "model"))
-        assertEquals("Spent 1250 on coffee", result.port(0)[0].json["answer"])
-    }
-
-    @Test
-    fun `ai chat supports gemini shape`() = runBlocking {
-        val http = RecordingHttp()
-        http.responder = {
-            HttpResponseSpec(
-                status = 200,
-                body = mapOf("candidates" to listOf(mapOf("content" to mapOf("parts" to listOf(mapOf("text" to "hello")))))),
-            )
-        }
-        val result = AiChatNode().execute(
-            ctx(
-                stepOf(
-                    "ai.chat",
-                    params = mapOf("provider" to "gemini", "credential" to "cred-1", "model" to "gemini-2.0-flash", "prompt" to "hi"),
-                ),
-                listOf(item()),
-                http = http,
-            )
-        )
-        assertTrue(http.requests.single().url.contains("generativelanguage.googleapis.com"))
-        assertEquals("hello", result.port(0)[0].json["answer"])
-    }
-
-    @Test
-    fun `ai chat supports ollama without a key`() = runBlocking {
-        val http = RecordingHttp()
-        http.responder = { HttpResponseSpec(status = 200, body = mapOf("message" to mapOf("content" to "local answer"))) }
-        val result = AiChatNode().execute(
-            ctx(
-                stepOf("ai.chat", params = mapOf("provider" to "ollama", "model" to "llama3.2", "prompt" to "hi")),
-                listOf(item()),
-                http = http,
-            )
-        )
-        assertTrue(http.requests.single().url.endsWith("/api/chat"))
-        assertEquals("local answer", result.port(0)[0].json["answer"])
-    }
-
-    @Test
-    fun `ai extract merges parsed json into the item`() = runBlocking {
-        val http = RecordingHttp()
-        http.responder = {
-            HttpResponseSpec(
-                status = 200,
-                body = mapOf("choices" to listOf(mapOf("message" to mapOf("content" to """{"merchant":"Cafe","amount":1250.5}""")))),
-            )
-        }
-        val result = AiExtractNode().execute(
-            ctx(
-                stepOf(
-                    "ai.extract",
-                    params = mapOf(
-                        "credential" to "cred-1",
-                        "model" to "gpt-4o-mini",
-                        "text" to "{{ \$json.text }}",
-                        "schema" to mapOf("merchant" to "string", "amount" to "number"),
-                    ),
-                ),
-                listOf(item("text" to "debited 1250.50 at Cafe")),
-                http = http,
-            )
-        )
-        assertEquals("Cafe", result.port(0)[0].json["merchant"])
-        assertEquals(1250.5, (result.port(0)[0].json["amount"] as Number).toDouble(), 0.001)
-        assertEquals("debited 1250.50 at Cafe", result.port(0)[0].json["text"])
-    }
-
-    @Test
-    fun `ai extract fails clearly when the model returns junk`() = runBlocking {
-        val http = RecordingHttp()
-        http.responder = {
-            HttpResponseSpec(status = 200, body = mapOf("choices" to listOf(mapOf("message" to mapOf("content" to "I cannot help")))))
-        }
-        val error = runCatching {
-            AiExtractNode().execute(
-                ctx(
-                    stepOf(
-                        "ai.extract",
-                        params = mapOf("credential" to "cred-1", "model" to "m", "text" to "x", "schema" to mapOf("a" to "string")),
-                    ),
-                    listOf(item()),
-                    http = http,
-                )
-            )
-        }.exceptionOrNull()
-        assertTrue(error!!.message!!.contains("valid JSON"))
     }
 
     // ---------------------------------------------------------------- SaaS

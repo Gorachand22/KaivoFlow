@@ -110,6 +110,11 @@ class FlowEditTools(
 object FlowSummary {
     fun of(flow: Flow, maxValueChars: Int = 80): String = buildString {
         appendLine("Flow \"${flow.name}\" (${flow.steps.size} Steps, ${flow.streams.size} Streams, ${if (flow.isActive) "armed" else "not armed"})")
+        appendLine()
+        appendLine("Mermaid Topology:")
+        appendLine(MermaidWorkflowCodec.toMermaid(flow))
+        appendLine()
+        appendLine("Step Details & Settings:")
         flow.steps.forEach { s ->
             val ins = flow.streams.filter { it.toStepId == s.id }.joinToString(",") { it.fromStepId }
             val outs = flow.streams.filter { it.fromStepId == s.id }.joinToString(",") { it.toStepId + if (it.fromPort != 0) "@${it.fromPort}" else "" }

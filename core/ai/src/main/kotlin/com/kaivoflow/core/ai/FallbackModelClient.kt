@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.flow
 
 /**
  * A chain of models: the first answers; when it fails (after its own retries) the same request goes to the next.
- * Like n8n's fallback socket, any failure moves on, but cancellation never does: it ends the call at once and no
  * later model is tried. The answer says which model served it ([ChatResponse.servedBy], 0 is the first), and a
  * stream reports the switch with [StreamEvent.FallbackUsed]. When every model fails, the first model's error is
  * thrown with the last error appended to its message.

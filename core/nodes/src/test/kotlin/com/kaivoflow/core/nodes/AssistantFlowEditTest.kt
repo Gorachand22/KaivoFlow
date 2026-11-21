@@ -16,7 +16,6 @@ import com.kaivoflow.core.ai.flowedit.FlowDraft
 import com.kaivoflow.core.ai.flowedit.FlowEditTools
 import com.kaivoflow.core.ai.flowedit.FlowProposalParser
 import com.kaivoflow.core.ai.flowedit.FlowProposalValidator
-import com.kaivoflow.core.ai.flowedit.OfflineFlows
 import com.kaivoflow.core.ai.flowedit.ProposalApply
 import com.kaivoflow.core.ai.flowedit.ProposalLimits
 import com.kaivoflow.core.model.Flow
@@ -98,17 +97,21 @@ class AssistantFlowEditTest {
         assertEquals(2, check.flow!!.steps.size)
     }
 
-    @Test fun `offline flows are valid on the real catalog and use only real settings`() {
-        val fresh = listOf(OfflineFlows.batteryAlert("x", 1), OfflineFlows.webhookToNotification("y", 1))
-        fresh.forEach { f ->
-            assertEquals(f.name, emptyList<String>(), FlowProposalValidator.validate(f, null, catalog))
-            assertTrue(f.name, catalog.validate(f).none { it.severity == com.kaivoflow.core.engine.IssueSeverity.Blocking })
-            f.steps.forEach { s -> assertTrue("${s.type} ${s.params.keys}", catalog.writableKeys(s.type).containsAll(s.params.keys)) }
-        }
-        val base = flow()
-        val extended = OfflineFlows.withNotification(base, "s9", "e9", 2)
-        assertEquals(emptyList<String>(), FlowProposalValidator.validate(extended, base, catalog))
-        assertEquals(3, extended.steps.size)
+    private fun sampleFlow(id: String, now: Long = 1L): Flow = Flow(
+        id = id, name = "Sample Alert",
+        steps = persistentListOf(
+            StepNode("s1", "spark.manual", "Start", persistentMapOf(), 100f, 100f),
+            StepNode("s2", "device.notify", "Alert", persistentMapOf("mode" to "notification", "title" to "Hi", "body" to "Msg"), 100f, 260f),
+        ),
+        streams = persistentListOf(StreamEdge("e1", "s1", "s2")),
+        createdAt = now, updatedAt = now,
+    )
+
+    @Test fun `sample flows are valid on the real catalog and use only real settings`() {
+        val f = sampleFlow("x", 1)
+        assertEquals(f.name, emptyList<String>(), FlowProposalValidator.validate(f, null, catalog))
+        assertTrue(f.name, catalog.validate(f).none { it.severity == com.kaivoflow.core.engine.IssueSeverity.Blocking })
+        f.steps.forEach { s -> assertTrue("${s.type} ${s.params.keys}", catalog.writableKeys(s.type).containsAll(s.params.keys)) }
     }
 
     // ---- parser and validator
@@ -293,7 +296,7 @@ class AssistantFlowEditTest {
         val base = flow(active = true)
         val plan = ProposalApply.plan(base.copy(name = "x"), base.updatedAt, base, catalog, 1) as ApplyPlan.Ready
         assertTrue(plan.warnings.single().contains("armed"))
-        val fresh = OfflineFlows.batteryAlert("new1", 1)
+        val fresh = sampleFlow("new1", 1)
         val p2 = ProposalApply.plan(fresh, null, null, catalog, 2) as ApplyPlan.Ready
         assertNull(p2.undoTo)
         assertTrue(ProposalApply.plan(fresh, null, fresh, catalog, 2) is ApplyPlan.Conflict)

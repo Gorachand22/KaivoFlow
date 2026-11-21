@@ -248,6 +248,8 @@ fun AiAssistantScreen(
             AiSettingsSheet(
                 credentials = state.savedCredentials,
                 currentConfig = state.providerConfig,
+                preferences = state.preferences,
+                onUpdatePreferences = { newPrefs -> viewModel.updatePreferences(newPrefs) },
                 onSelectCredential = { cred -> viewModel.selectCredential(cred.id) },
                 onSelectModel = { model -> viewModel.selectModel(model) },
                 onDismiss = { viewModel.toggleSettingsSheet(false) },
@@ -260,10 +262,7 @@ fun AiAssistantScreen(
             AiActionMenuSheet(
                 onDismiss = { viewModel.toggleActionMenuSheet(false) },
                 onAttachFiles = {
-                    viewModel.attachContextSnippet(
-                        label = "Workflow Spec & Diagnostics",
-                        content = "Attached workflow specifications, error traces, and execution context.",
-                    )
+                    viewModel.attachWorkflowAndDiagnosticsContext()
                 },
                 onConnectServices = {
                     viewModel.openConnectServices()

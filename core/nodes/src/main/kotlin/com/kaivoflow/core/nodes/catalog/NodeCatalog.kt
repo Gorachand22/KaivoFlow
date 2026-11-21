@@ -6,12 +6,9 @@ import com.kaivoflow.core.engine.StepExecutor
 import com.kaivoflow.core.model.StepCategory
 import com.kaivoflow.core.nodes.ai.agents.AgentNode
 import com.kaivoflow.core.nodes.ai.agents.ToolStepResolver
-import com.kaivoflow.core.nodes.ai.chains.AiChatNode
 import com.kaivoflow.core.nodes.ai.chains.BasicLlmNode
 import com.kaivoflow.core.nodes.ai.models.ChatModelNode
 import com.kaivoflow.core.nodes.ai.parsers.StructuredParserNode
-import com.kaivoflow.core.nodes.ai.chains.AiClassifyNode
-import com.kaivoflow.core.nodes.ai.chains.AiExtractNode
 import com.kaivoflow.core.nodes.app.messaging.DiscordNode
 import com.kaivoflow.core.nodes.app.messaging.SlackNode
 import com.kaivoflow.core.nodes.app.messaging.TelegramNode
@@ -151,9 +148,6 @@ object NodeCatalog {
         TotpNode(),
         PdfNode(devices),
         // AI
-        AiChatNode(),
-        AiExtractNode(),
-        AiClassifyNode(),
         AgentNode(tools, approvals = approvals),
         ChatModelNode(),
         BasicLlmNode(),

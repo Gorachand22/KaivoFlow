@@ -23,14 +23,15 @@ object AiTriageClassifier {
     private val ACTION_VERBS = listOf(
         "create", "build", "add", "insert", "append", "connect", "wire", "link",
         "disconnect", "unlink", "remove", "delete", "rename", "update", "change",
-        "configure", "set", "tune", "fix", "repair", "make a flow", "make a workflow",
-        "generate", "draft"
+        "configure", "tune", "fix", "repair", "make a flow", "make a workflow",
+        "generate", "draft", "banao", "thik karo", "theek karo", "jodo", "hatao", "badlo"
     )
 
     private val KNOWLEDGE_STARTERS = listOf(
         "how does", "how do", "how can i", "how to", "why did", "why does", "why is",
         "what is", "what are", "what does", "explain", "tell me about", "can you explain",
-        "help me understand", "difference between", "which step should i use"
+        "help me understand", "difference between", "which step should i use",
+        "kya", "kyun", "kaise", "batao", "samjhao", "kaun sa"
     )
 
     fun classify(prompt: String): PromptIntent {

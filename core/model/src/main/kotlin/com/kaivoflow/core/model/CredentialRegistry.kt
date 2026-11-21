@@ -5,8 +5,6 @@ package com.kaivoflow.core.model
  * names each one stores (including the names older versions saved), and which Steps accept which type in
  * which slot. The credential sheet, the pickers, the Settings screen and the Step executors all read it, so
  * a credential made in the UI is one a Step can actually use.
- *
- * Pure Kotlin. Behaviour was derived from the audit (docs/audit-v2/03, I-01 and I-10), not from n8n code.
  */
 object CredentialRegistry {
     /** Row that stores the assistant's provider choice. A pointer, never a credential the person made. */

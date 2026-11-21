@@ -1,7 +1,7 @@
 package com.kaivoflow.core.ai
 
 /**
- * Structured output through a tool call, the way n8n does it: the output schema becomes the parameters of a hidden
+ * Structured output through a tool call: the output schema becomes the parameters of a hidden
  * tool, so the model's native tool calling does the formatting and the provider validates the shape. Text parsing
  * with repair ([StructuredOutputParser]) stays as the fallback for models that answer in text anyway.
  * A schema that is not an object (an array, for example) is wrapped as `{"output": <schema>}` because providers
@@ -29,7 +29,7 @@ object FinalAnswer {
 }
 
 /**
- * Reads a list from text the way n8n's item list parser does: split by a separator (a new line by default), trim,
+ * Reads a list from text item list parser does: split by a separator (a new line by default), trim,
  * drop empty entries. Added here: bullets and numbering ("- ", "1. ") are removed when splitting by lines. Too few
  * items is an error, too many are cut to [count].
  */

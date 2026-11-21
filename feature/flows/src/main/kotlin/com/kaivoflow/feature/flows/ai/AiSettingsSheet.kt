@@ -92,6 +92,8 @@ fun AiSettingsSheet(
     onSelectModel: (String) -> Unit,
     onDismiss: () -> Unit,
     initialTabIndex: Int = 0,
+    preferences: AiPreferences = AiPreferences(),
+    onUpdatePreferences: (AiPreferences) -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     var selectedTabIndex by remember { mutableIntStateOf(initialTabIndex.coerceIn(0, 3)) }
@@ -106,37 +108,27 @@ fun AiSettingsSheet(
 
     // Connectors state: Browser Automation
     var isBrowserConnected by remember { mutableStateOf(false) }
-    var isBrowserEnabled by remember { mutableStateOf(true) }
+    var isBrowserEnabled by remember { mutableStateOf(false) }
     var browserEndpoint by remember { mutableStateOf("http://localhost:9222") }
     var showBrowserConfigDialog by remember { mutableStateOf(false) }
 
-    // User AI Preferences state
-    val preferencesList = remember {
-        mutableStateListOf(
-            AiUserPreference(
-                id = "pref-1",
-                category = "Workflow",
-                content = "Always use descriptive node labels and explicit error handling.",
-                isDeletable = false,
-            ),
-            AiUserPreference(
-                id = "pref-2",
-                category = "Agent",
-                content = "Ask user confirmation before modifying existing steps or sensitive device capabilities.",
-                isDeletable = false,
-            ),
-            AiUserPreference(
-                id = "pref-3",
-                category = "Assistant",
-                content = "Provide concise step breakdowns, and keep parameter rationale clean.",
-                isDeletable = false,
-            ),
-        )
+    // User AI Preferences state (backed by persistent store)
+    val preferencesList = remember(preferences.directives) {
+        mutableStateListOf<AiUserPreference>().apply {
+            addAll(preferences.directives.mapIndexed { idx, content ->
+                AiUserPreference(
+                    id = "pref-$idx",
+                    category = "Directive",
+                    content = content,
+                    isDeletable = true,
+                )
+            })
+        }
     }
     var showAddPreferenceDialog by remember { mutableStateOf(false) }
-    var temperature by remember { mutableFloatStateOf(0.2f) }
-    var autoFixConnections by remember { mutableStateOf(true) }
-    var maxReasoningSteps by remember { mutableIntStateOf(10) }
+    var communicationStyle by remember(preferences.communicationStyle) { mutableStateOf(preferences.communicationStyle) }
+    var autoFixOnFailure by remember(preferences.autoFixOnFailure) { mutableStateOf(preferences.autoFixOnFailure) }
+    var confirmDestructiveChanges by remember(preferences.confirmDestructiveChanges) { mutableStateOf(preferences.confirmDestructiveChanges) }
 
     var showAddSkillDialog by remember { mutableStateOf(false) }
 
@@ -259,15 +251,25 @@ fun AiSettingsSheet(
                     )
                     3 -> PreferencesTabContent(
                         preferences = preferencesList,
-                        temperature = temperature,
-                        onTemperatureChange = { temperature = it },
-                        maxReasoningSteps = maxReasoningSteps,
-                        onMaxStepsChange = { maxReasoningSteps = it },
-                        autoFixConnections = autoFixConnections,
-                        onToggleAutoFix = { autoFixConnections = it },
+                        communicationStyle = communicationStyle,
+                        onStyleChange = {
+                            communicationStyle = it
+                            onUpdatePreferences(preferences.copy(communicationStyle = it))
+                        },
+                        autoFixOnFailure = autoFixOnFailure,
+                        onToggleAutoFix = {
+                            autoFixOnFailure = it
+                            onUpdatePreferences(preferences.copy(autoFixOnFailure = it))
+                        },
+                        confirmDestructiveChanges = confirmDestructiveChanges,
+                        onToggleConfirmDestructive = {
+                            confirmDestructiveChanges = it
+                            onUpdatePreferences(preferences.copy(confirmDestructiveChanges = it))
+                        },
                         onAddPreferenceClick = { showAddPreferenceDialog = true },
                         onDeletePreference = { prefId ->
                             preferencesList.removeAll { it.id == prefId }
+                            onUpdatePreferences(preferences.copy(directives = preferencesList.map { it.content }))
                         },
                     )
                 }
@@ -316,11 +318,14 @@ fun AiSettingsSheet(
             onAdd = { category, content ->
                 preferencesList.add(
                     AiUserPreference(
+                        id = "pref-${System.currentTimeMillis()}",
                         category = category,
                         content = content,
                         isDeletable = true,
                     )
                 )
+                val allDirectives = preferencesList.map { it.content }
+                onUpdatePreferences(preferences.copy(directives = allDirectives))
                 showAddPreferenceDialog = false
             },
         )
@@ -695,56 +700,26 @@ private fun ConnectorsTabContent(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    if (isBrowserConnected) Color(0xFF10B981).copy(alpha = 0.15f)
-                                    else colors.canvasVoid,
-                                )
+                                .background(colors.canvasVoid)
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = if (isBrowserConnected) "Connected (DevTools / MCP)" else "Not Configured",
+                                text = "Coming Soon (Android Sovereign MCP Bridge)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isBrowserConnected) Color(0xFF10B981) else colors.inkSecondary,
+                                color = colors.royalGold,
                             )
                         }
-                    }
-                }
-
-                if (isBrowserConnected) {
-                    Switch(
-                        checked = isBrowserEnabled,
-                        onCheckedChange = onToggleEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.canvasVoid,
-                            checkedTrackColor = Color(0xFF10B981),
-                            uncheckedThumbColor = colors.inkSecondary,
-                            uncheckedTrackColor = colors.canvasVoid,
-                        ),
-                    )
-                } else {
-                    Button(
-                        onClick = onConnectClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.royalGold,
-                            contentColor = colors.canvasVoid,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text(
-                            text = "Connect",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                        )
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Enables AI to navigate web applications, inspect live DOM trees, and extract online documentation.",
+                text = "Local Model Context Protocol (MCP) client and headless browser bridge are currently in active architecture development. Real sovereign connections will be activated once the protocol runner lands.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
+                lineHeight = 18.sp,
             )
 
             if (isBrowserConnected) {
@@ -793,12 +768,12 @@ private fun ConnectorsTabContent(
 @Composable
 private fun PreferencesTabContent(
     preferences: List<AiUserPreference>,
-    temperature: Float,
-    onTemperatureChange: (Float) -> Unit,
-    maxReasoningSteps: Int,
-    onMaxStepsChange: (Int) -> Unit,
-    autoFixConnections: Boolean,
+    communicationStyle: CommunicationStyle,
+    onStyleChange: (CommunicationStyle) -> Unit,
+    autoFixOnFailure: Boolean,
     onToggleAutoFix: (Boolean) -> Unit,
+    confirmDestructiveChanges: Boolean,
+    onToggleConfirmDestructive: (Boolean) -> Unit,
     onAddPreferenceClick: () -> Unit,
     onDeletePreference: (String) -> Unit,
 ) {
@@ -902,7 +877,7 @@ private fun PreferencesTabContent(
     )
     Spacer(Modifier.height(10.dp))
 
-    // Temperature Sampling
+    // Communication Style
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -912,24 +887,29 @@ private fun PreferencesTabContent(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
-                text = "Model Temperature & Creativity",
+                text = "Communication Style",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.inkPrimary,
             )
-            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Controls verbosity and tone of assistant responses.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
-                    0.2f to "Deterministic (0.2)",
-                    0.5f to "Balanced (0.5)",
-                    0.7f to "Creative (0.7)",
-                ).forEach { (t, label) ->
-                    val isSelected = kotlin.math.abs(temperature - t) < 0.05f
+                    CommunicationStyle.Concise to "Concise (Senior Colleague)",
+                    CommunicationStyle.Explanatory to "Detailed (Step-by-Step)",
+                ).forEach { (style, label) ->
+                    val isSelected = communicationStyle == style
                     Box(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
                             .background(
                                 if (isSelected) colors.royalGold.copy(alpha = 0.2f)
@@ -940,49 +920,8 @@ private fun PreferencesTabContent(
                                 if (isSelected) colors.royalGold else colors.hairline,
                                 RoundedCornerShape(8.dp),
                             )
-                            .clickable { onTemperatureChange(t) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) colors.royalGold else colors.inkPrimary,
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            // Max Reasoning Steps
-            Text(
-                text = "Max Reasoning Steps",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.inkPrimary,
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(5 to "5 Steps", 10 to "10 Steps (Default)", 15 to "15 Steps").forEach { (steps, label) ->
-                    val isSelected = maxReasoningSteps == steps
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isSelected) colors.royalGold.copy(alpha = 0.2f)
-                                else colors.canvasVoid
-                            )
-                            .border(
-                                1.dp,
-                                if (isSelected) colors.royalGold else colors.hairline,
-                                RoundedCornerShape(8.dp),
-                            )
-                            .clickable { onMaxStepsChange(steps) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .clickable { onStyleChange(style) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
                         Text(
                             text = label,
@@ -1016,8 +955,41 @@ private fun PreferencesTabContent(
                     )
                 }
                 Switch(
-                    checked = autoFixConnections,
+                    checked = autoFixOnFailure,
                     onCheckedChange = onToggleAutoFix,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.canvasVoid,
+                        checkedTrackColor = colors.royalGold,
+                        uncheckedThumbColor = colors.inkSecondary,
+                        uncheckedTrackColor = colors.canvasVoid,
+                    ),
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Confirm Destructive Changes Switch
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Confirmation Safety Gate",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        text = "Requires confirmation before deleting steps or mutating external service data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                }
+                Switch(
+                    checked = confirmDestructiveChanges,
+                    onCheckedChange = onToggleConfirmDestructive,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = colors.canvasVoid,
                         checkedTrackColor = colors.royalGold,
