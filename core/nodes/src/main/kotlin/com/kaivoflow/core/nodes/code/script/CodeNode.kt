@@ -1,5 +1,6 @@
 package com.kaivoflow.core.nodes.code.script
 
+import com.dokar.quickjs.quickJs
 import com.kaivoflow.core.engine.StepContext
 import com.kaivoflow.core.engine.StepExecutionException
 import com.kaivoflow.core.engine.StepExecutor
@@ -11,15 +12,15 @@ import com.kaivoflow.core.model.ParamOption
 import com.kaivoflow.core.model.ParamSpec
 import com.kaivoflow.core.model.ParamType
 import com.kaivoflow.core.model.StepCategory
-import com.kaivoflow.core.nodes.net.web.snippet
+import com.kaivoflow.core.model.ParamJson
 import kotlinx.collections.immutable.persistentListOf
 
 /**
  * Run JavaScript for the cases the visual Steps do not cover.
  *
- * The script runs inside the same sandbox as expressions (`:core:expressions`), so:
+ * The script runs inside an embedded QuickJS engine, so:
  *  • there is no file system, network or Android API reachable from the script;
- *  • it is time-boxed by the evaluator, so a runaway loop cannot hang the Run;
+ *  • it supports full ES2020 JavaScript (variables, loops, object spread, functions);
  *  • it returns data, never side effects — side effects go through Device Steps.
  *
  * Contract: the script must return an item, an array of items, or `undefined` to pass the
@@ -61,8 +62,6 @@ class CodeNode : StepExecutor {
         if (raw.isBlank()) throw StepExecutionException(ctx.step.id, ctx.step.name, "the script is empty")
         val perItem = Values.asString(params["mode"], "all") == "each"
 
-        val script = "(function(){\n$raw\n})()"
-
         fun toItems(value: Any?, fallback: List<FlowData>): List<FlowData> = when (value) {
             null -> fallback
             is List<*> -> value.mapNotNull { entry ->
@@ -76,14 +75,48 @@ class CodeNode : StepExecutor {
             else -> listOf(FlowData(mapOf("value" to value)))
         }
 
-        return if (perItem) {
-            val out = ctx.input.mapIndexed { index, item ->
-                val result = ctx.evaluator.evaluate(script, ctx.scope(index))
-                toItems(result, listOf(item)).firstOrNull() ?: item
+        try {
+            val results: List<FlowData> = quickJs {
+                val varsJson = ParamJson.write(ctx.scope(0)["vars"] ?: ctx.scope(0)["\$vars"] ?: emptyMap<String, Any?>())
+
+                if (perItem) {
+                    ctx.input.mapIndexed { index, item ->
+                        val scope = ctx.scope(index)
+                        val itemJson = ParamJson.write(item.json)
+                        val wrapper = """
+                            var ${'$'}json = $itemJson;
+                            var ${'$'}item = $itemJson;
+                            var ${'$'}index = $index;
+                            var ${'$'}vars = $varsJson;
+                            JSON.stringify((function() {
+                                $raw
+                            })());
+                        """.trimIndent()
+                        val evalResult = evaluate<String>(wrapper)
+                        val parsed = if (evalResult != null && evalResult != "undefined") {
+                            com.kaivoflow.core.nodes.MiniJson.parse(evalResult)
+                        } else null
+                        toItems(parsed, listOf(item)).firstOrNull() ?: item
+                    }
+                } else {
+                    val allItemsJson = ParamJson.write(ctx.input.map { it.json })
+                    val wrapper = """
+                        var ${'$'}items = $allItemsJson;
+                        var ${'$'}vars = $varsJson;
+                        JSON.stringify((function() {
+                            $raw
+                        })());
+                    """.trimIndent()
+                    val evalResult = evaluate<String>(wrapper)
+                    val parsed = if (evalResult != null && evalResult != "undefined") {
+                        com.kaivoflow.core.nodes.MiniJson.parse(evalResult)
+                    } else null
+                    toItems(parsed, ctx.input)
+                }
             }
-            ctx.output(out)
-        } else {
-            ctx.output(toItems(ctx.evaluator.evaluate(script, ctx.scope(0)), ctx.input))
+            return ctx.output(results)
+        } catch (e: Exception) {
+            throw StepExecutionException(ctx.step.id, ctx.step.name, e.message ?: "JavaScript execution error")
         }
     }
 }

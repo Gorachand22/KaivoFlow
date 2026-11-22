@@ -10,6 +10,8 @@ kotlin { jvmToolchain(21) }
 dependencies {
     api(project(":core:engine"))
     api(project(":core:ai"))
+    compileOnly(files("$rootDir/libs/quickjs-jvm-1.0.18.jar"))
+    testImplementation(files("$rootDir/libs/quickjs-jvm-1.0.18.jar"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

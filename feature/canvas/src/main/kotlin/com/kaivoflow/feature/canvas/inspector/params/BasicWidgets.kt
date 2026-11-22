@@ -259,7 +259,7 @@ private fun RepeatStepButton(iconKey: String, description: String, enabled: Bool
                     coroutineScope {
                         val job = launch { delay(400); var n = 0; while (true) { step(); delay(NumberInput.repeatDelayMs(n)); n++ } }
                         tryAwaitRelease()
-                        job.cancel()
+                        job.cancel(null)
                     }
                 })
             }

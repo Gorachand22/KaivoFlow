@@ -45,7 +45,7 @@ data class SubAgentOutcome(
         if (editsApplied > 0) {
             appendLine("Draft Edits Applied: $editsApplied")
         }
-        appendLine("Result:")
-        append(answer)
+        appendLine("Summary:")
+        append(answer.take(800).trim())
     }
 }

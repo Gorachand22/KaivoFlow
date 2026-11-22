@@ -21,6 +21,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow as CoroutineFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -99,14 +100,11 @@ data class AiChatMessage(
     val diagnosisReport: AiDiagnosisReport? = null,
     val toolCalls: List<ToolExecution> = emptyList(),
     val thought: AiThoughtTrace? = null,
+    val questions: List<com.kaivoflow.core.ai.flowedit.PlannerQuestion>? = null,
+    val questionsIntro: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val isStreaming: Boolean = false,
-    /** How the turn that wrote this message ended. Saved with the chat. */
     val status: TurnStatus = TurnStatus.Completed,
-    /**
-     * `updatedAt` of the open Flow when [flowProposal] was made (null for a brand new Flow). Apply refuses the proposal
-     * when the Flow has changed since. Kept in memory only: proposals are not saved with the chat.
-     */
     val baseUpdatedAt: Long? = null,
 )
 
@@ -228,8 +226,8 @@ class AiWorkflowAgent @Inject constructor(
             val turnLimits = AgentLimits(
                 maxIterations = 15,
                 maxToolCalls = 40,
-                maxTotalTokens = 80_000,
-                maxWallMs = 120_000,
+                maxTotalTokens = 200_000,
+                maxWallMs = 180_000,
                 maxOutputTokens = 4_096,
             )
             val turn = AssistantTurn(
@@ -257,8 +255,12 @@ class AiWorkflowAgent @Inject constructor(
                 temperature = 0.2,
                 episodicStore = episodicStore,
             )
+            val latestRun = currentFlow?.id?.takeIf { it.isNotBlank() }?.let { fid ->
+                runRepository?.observeForFlow(fid, 1)?.firstOrNull()?.firstOrNull()
+            } ?: runRepository?.observeRecent(1)?.firstOrNull()?.firstOrNull()
+
             lock.withLock { progress() }
-            val r = turn.run(prompt, currentFlow, history) { ev ->
+            val r = turn.run(prompt, currentFlow, history, latestRun = latestRun) { ev ->
                 lock.withLock {
                     state = AssistantTurnReducer.reduce(state, ev, clock())
                     log.on(ev)

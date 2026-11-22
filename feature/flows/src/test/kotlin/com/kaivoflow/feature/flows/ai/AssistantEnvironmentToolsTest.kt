@@ -288,4 +288,37 @@ class AssistantEnvironmentToolsTest {
         val missing = tool.execute(mapOf("sessionId" to "session-missing"))
         assertTrue(missing.isError)
     }
+
+    @Test
+    fun `get_execution_logs returns structured XML with execution_error and execution_run_data`() = runBlocking {
+        val tool = tools().first { it.name == "get_execution_logs" }
+        val result = tool.execute(mapOf("runId" to sampleRun.id))
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("<execution_logs runId=\"run-999\""))
+        assertTrue(result.text.contains("<execution_error>"))
+        assertTrue(result.text.contains("<last_node_executed>Send Alert (s2)</last_node_executed>"))
+        assertTrue(result.text.contains("<error_details>"))
+        assertTrue(result.text.contains("Invalid token"))
+        assertTrue(result.text.contains("<execution_run_data>"))
+        assertTrue(result.text.contains("<step name=\"Manual Trigger\""))
+        assertTrue(result.text.contains("<step name=\"Send Alert\""))
+    }
+
+    @Test
+    fun `get_execution_logs without runId auto-resolves to latest failed run`() = runBlocking {
+        val tool = tools().first { it.name == "get_execution_logs" }
+        val result = tool.execute(emptyMap())
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("<execution_logs runId=\"run-999\""))
+        assertTrue(result.text.contains("<execution_error>"))
+    }
+
+    @Test
+    fun `get_execution_logs with nodeName filters to specific step`() = runBlocking {
+        val tool = tools().first { it.name == "get_execution_logs" }
+        val result = tool.execute(mapOf("runId" to sampleRun.id, "nodeName" to "Send Alert"))
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("<step name=\"Send Alert\""))
+        assertFalse(result.text.contains("<step name=\"Manual Trigger\""))
+    }
 }

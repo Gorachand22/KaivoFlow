@@ -510,7 +510,7 @@ class CanvasViewModel @Inject constructor(
 
     fun cancelRun() {
         flowEngine.cancel(flow.id)
-        runJob?.cancel()
+        runJob?.cancel(null)
         _state.update { it.copy(run = it.run.copy(isRunning = false, status = RunStatus.Canceled)) }
     }
 
@@ -657,7 +657,7 @@ class CanvasViewModel @Inject constructor(
     }
 
     private fun scheduleSave() {
-        pendingSave?.cancel()
+        pendingSave?.cancel(null)
         _state.update { it.copy(isSaving = true) }
         pendingSave = viewModelScope.launch {
             kotlinx.coroutines.delay(450)
@@ -681,7 +681,7 @@ class CanvasViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            pendingSave?.cancel()
+            pendingSave?.cancel(null)
             runCatching { flowRepository.save(flow) }
             _state.update { it.copy(publishFlowId = flowId) }
         }

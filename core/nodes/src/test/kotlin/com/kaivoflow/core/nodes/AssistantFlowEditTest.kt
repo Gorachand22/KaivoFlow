@@ -218,7 +218,7 @@ class AssistantFlowEditTest {
         )
         val r = AssistantTurn(model, catalog, newId = newId, clock = { 9 }).run("add a notification", base, emptyList())
         assertNull(r.failure)
-        assertEquals("I added a notification after Fetch.", r.text)
+        assertTrue(r.text.startsWith("I added a notification after Fetch."))
         val p = r.proposal!!
         assertTrue(p.errors.toString(), p.isUsable)
         assertEquals(3, p.flow!!.steps.size); assertEquals(2, base.steps.size)

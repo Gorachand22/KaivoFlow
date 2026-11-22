@@ -63,11 +63,11 @@ class SubAgentRunner(
         val childToolRegistry = ToolRegistry(childTools)
 
         val childLimits = AgentLimits(
-            maxIterations = parentLimits.maxIterations.coerceAtMost(6),
-            maxToolCalls = parentLimits.maxToolCalls.coerceAtMost(15),
-            maxTotalTokens = parentLimits.maxTotalTokens.coerceAtMost(40_000),
-            maxWallMs = parentLimits.maxWallMs.coerceAtMost(60_000),
-            maxOutputTokens = 2_048,
+            maxIterations = parentLimits.maxIterations.coerceAtMost(12),
+            maxToolCalls = parentLimits.maxToolCalls.coerceAtMost(30),
+            maxTotalTokens = parentLimits.maxTotalTokens.coerceAtMost(60_000),
+            maxWallMs = parentLimits.maxWallMs.coerceAtMost(90_000),
+            maxOutputTokens = 3_072,
         )
 
         val childStore = InMemoryStore()
@@ -132,9 +132,9 @@ class SubAgentRunner(
                         ),
                     )
                 }
-                is AgentEvent.ThinkingDelta -> {
-                    onChildEvent?.invoke(childEv)
-                }
+                // Note: Child subagent internal ThinkingDelta is intentionally NOT relayed
+                // to parent turn state to maintain strict token context and thought isolation,
+                // matching the reference standard multi-agent architecture.
                 else -> Unit
             }
         }

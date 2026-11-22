@@ -60,11 +60,11 @@ class InspectorStateHolder(
         effects.forEach(::run)
     }
 
-    fun close() = synchronized(jobs) { jobs.values.forEach { it.cancel() }; jobs.clear() }
+    fun close() = synchronized(jobs) { jobs.values.forEach { it.cancel(null) }; jobs.clear() }
 
     private fun launchLatest(key: String, block: suspend () -> Unit) {
         synchronized(jobs) {
-            jobs[key]?.cancel()
+            jobs[key]?.cancel(null)
             jobs[key] = scope.launch { block() }
         }
     }
@@ -110,7 +110,7 @@ class InspectorStateHolder(
                     // The catalog only offers choices; without it the pick stays automatic.
                 }
             }
-            InspectorEffect.CancelTest -> synchronized(jobs) { jobs.remove("test")?.cancel() }
+            InspectorEffect.CancelTest -> synchronized(jobs) { jobs.remove("test")?.cancel(null) }
             is InspectorEffect.PinCurrent -> launchLatest("pin") {
                 try {
                     dispatch(InspectorIntent.PinChanged(gateway.pinCurrent(effect.request)))

@@ -24,6 +24,7 @@ import com.kaivoflow.core.work.FlowEngine
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +64,7 @@ class AssistantEnvironmentTools(
         getFlowById(),
         listExecutions(),
         getExecution(),
+        getExecutionLogs(),
         diagnoseFailedRun(),
         listCredentials(),
         testStep(),
@@ -160,6 +162,91 @@ class AssistantEnvironmentTools(
                 }
             }
             ToolOutcome(redactor.redact(text))
+        }
+    }
+
+    private fun getExecutionLogs() = ToolImpl(
+        name = "get_execution_logs",
+        description = "Retrieves execution logs, step outputs, and crash traces for a workflow run. Pass a specific runId, or omit runId to automatically inspect the most recent failed run. Can filter by nodeName or stepId.",
+        parameters = obj(
+            mapOf(
+                "runId" to mapOf("type" to "string", "description" to "Optional runId. If omitted, automatically inspects the latest failed execution run."),
+                "nodeName" to mapOf("type" to "string", "description" to "Optional step name or stepId to filter logs for that specific step only."),
+            ),
+        ),
+        risk = ToolRisk.Read,
+    ) { args ->
+        val explicitRunId = args["runId"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        val nodeFilter = (args["nodeName"] ?: args["stepId"] ?: args["step"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
+
+        val run: RunRecord? = if (explicitRunId != null) {
+            runRepository?.run(explicitRunId)
+        } else {
+            val flowRuns = draft.flow.id.takeIf { it.isNotBlank() }?.let { fid ->
+                runRepository?.observeForFlow(fid, 10)?.firstOrNull().orEmpty()
+            }.orEmpty()
+            flowRuns.firstOrNull { it.status == RunStatus.Failed }
+                ?: runRepository?.observeRecent(15)?.firstOrNull().orEmpty().firstOrNull { it.status == RunStatus.Failed }
+                ?: flowRuns.firstOrNull()
+                ?: runRepository?.observeRecent(1)?.firstOrNull().orEmpty().firstOrNull()
+        }
+
+        if (run == null) {
+            ToolOutcome(
+                if (explicitRunId != null) "Execution run with id '$explicitRunId' was not found."
+                else "No execution runs or logs found for this workflow.",
+                isError = explicitRunId != null,
+            )
+        } else {
+            val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+            val failedSteps = run.stepRuns.filter { it.status == StepRunStatus.Failed }
+            val lastFailedStep = failedSteps.lastOrNull() ?: run.stepRuns.lastOrNull()
+
+            val text = buildString {
+                appendLine("<execution_logs runId=\"${run.id}\" flow=\"${run.flowName}\" status=\"${run.status}\">")
+                appendLine("  <metadata>")
+                appendLine("    <flow_id>${run.flowId}</flow_id>")
+                appendLine("    <trigger>${run.trigger}</trigger>")
+                appendLine("    <started_at>${sdf.format(Date(run.startedAt))}</started_at>")
+                appendLine("    <duration_ms>${run.durationMs}</duration_ms>")
+                appendLine("  </metadata>")
+
+                if (run.error != null || failedSteps.isNotEmpty()) {
+                    appendLine("  <execution_error>")
+                    if (lastFailedStep != null) {
+                        appendLine("    <last_node_executed>${lastFailedStep.stepName} (${lastFailedStep.stepId})</last_node_executed>")
+                    }
+                    appendLine("    <error_details>")
+                    appendLine("      ${run.error ?: lastFailedStep?.error ?: "Execution failed"}")
+                    appendLine("    </error_details>")
+                    appendLine("  </execution_error>")
+                }
+
+                appendLine("  <execution_run_data>")
+                val stepsToInclude = if (nodeFilter != null) {
+                    run.stepRuns.filter { it.stepName.equals(nodeFilter, ignoreCase = true) || it.stepId.equals(nodeFilter, ignoreCase = true) }
+                } else {
+                    run.stepRuns
+                }
+
+                if (stepsToInclude.isEmpty()) {
+                    if (nodeFilter != null) appendLine("    No execution data found for node \"$nodeFilter\".")
+                    else appendLine("    No step execution data recorded.")
+                } else {
+                    stepsToInclude.forEach { s ->
+                        val err = if (s.error != null) " ERROR=\"${s.error}\"" else ""
+                        appendLine("    <step name=\"${s.stepName}\" id=\"${s.stepId}\" status=\"${s.status}\" itemsIn=\"${s.itemsIn}\" itemsOut=\"${s.itemsOut}\" durationMs=\"${s.durationMs ?: 0}\"$err>")
+                        if (s.output.isNotEmpty()) {
+                            val sample = s.output.take(2).joinToString(", ") { it.toString().take(120) }
+                            appendLine("      <sample_output>$sample</sample_output>")
+                        }
+                        appendLine("    </step>")
+                    }
+                }
+                appendLine("  </execution_run_data>")
+                appendLine("</execution_logs>")
+            }
+            ToolOutcome(redactor.redact(text.trim()))
         }
     }
 

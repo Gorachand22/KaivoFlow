@@ -209,6 +209,24 @@ class FileAiSessionRepository @Inject constructor(
                 mObj.put("thought", thoughtObj)
             }
 
+            if (msg.questions != null) {
+                val qArr = JSONArray()
+                msg.questions.forEach { q ->
+                    val qObj = JSONObject()
+                    qObj.put("id", q.id)
+                    qObj.put("question", q.question)
+                    qObj.put("type", q.type)
+                    val optArr = JSONArray()
+                    q.options.forEach { optArr.put(it) }
+                    qObj.put("options", optArr)
+                    qArr.put(qObj)
+                }
+                mObj.put("questions", qArr)
+                if (msg.questionsIntro != null) {
+                    mObj.put("questionsIntro", msg.questionsIntro)
+                }
+            }
+
             msgsArray.put(mObj)
         }
         root.put("messages", msgsArray)
@@ -303,6 +321,33 @@ class FileAiSessionRepository @Inject constructor(
                     }.getOrNull()
                 } else null
 
+                val questions = if (mObj.has("questions") && !mObj.isNull("questions")) {
+                    runCatching {
+                        val qArr = mObj.getJSONArray("questions")
+                        val qList = mutableListOf<com.kaivoflow.core.ai.flowedit.PlannerQuestion>()
+                        for (k in 0 until qArr.length()) {
+                            val qObj = qArr.optJSONObject(k) ?: continue
+                            val optArr = qObj.optJSONArray("options")
+                            val opts = mutableListOf<String>()
+                            if (optArr != null) {
+                                for (o in 0 until optArr.length()) {
+                                    opts.add(optArr.optString(o, ""))
+                                }
+                            }
+                            qList.add(
+                                com.kaivoflow.core.ai.flowedit.PlannerQuestion(
+                                    id = qObj.optString("id", java.util.UUID.randomUUID().toString()),
+                                    question = qObj.optString("question", ""),
+                                    type = qObj.optString("type", "single"),
+                                    options = opts,
+                                )
+                            )
+                        }
+                        qList
+                    }.getOrNull()
+                } else null
+                val questionsIntro = if (mObj.has("questionsIntro") && !mObj.isNull("questionsIntro")) mObj.getString("questionsIntro") else null
+
                 msgs.add(
                     AiChatMessage(
                         id = mId,
@@ -311,6 +356,8 @@ class FileAiSessionRepository @Inject constructor(
                         flowProposal = flowProposal,
                         toolCalls = tools,
                         thought = thought,
+                        questions = questions,
+                        questionsIntro = questionsIntro,
                         timestamp = timestamp,
                         status = runCatching { TurnStatus.valueOf(mObj.optString("status", TurnStatus.Completed.name)) }.getOrDefault(TurnStatus.Completed),
                     )

@@ -48,7 +48,7 @@ class InspectorSession(
     private val jobs: List<Job>,
 ) {
     fun close() {
-        jobs.forEach { it.cancel() }
+        jobs.forEach { it.cancel(null) }
         holder.close()
     }
 }

@@ -8,6 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.kaivoflow.core.ai.flowedit.PlannerQuestion
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -203,6 +206,7 @@ fun AiAssistantScreen(
                             onApply = { msg.flowProposal?.let { f -> viewModel.applyProposedFlow(f) { } } },
                             onUndo = { viewModel.undoLastApply() },
                             onOpenCanvas = { flowId -> onOpenCanvas(flowId) },
+                            onSendMessage = { text -> viewModel.sendMessage(text) },
                         )
                     }
 
@@ -667,6 +671,7 @@ private fun ChatMessageRow(
     onApply: () -> Unit,
     onUndo: () -> Unit,
     onOpenCanvas: (String) -> Unit,
+    onSendMessage: (String) -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     val isUser = message.sender == MessageSender.User
@@ -736,6 +741,16 @@ private fun ChatMessageRow(
         if (message.toolCalls.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             ToolCallsTraceCard(toolCalls = message.toolCalls)
+        }
+
+        // Clarifying Questions Card (submit_questions tool / Grill-me Plan Mode)
+        if (!message.questions.isNullOrEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            PlanQuestionsCard(
+                introMessage = message.questionsIntro,
+                questions = message.questions,
+                onSubmitAnswers = onSendMessage,
+            )
         }
 
         // If message has a proposed flow, render the interactive Workflow Preview Card!
@@ -825,6 +840,198 @@ private fun ToolCallsTraceCard(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlanQuestionsCard(
+    introMessage: String?,
+    questions: List<PlannerQuestion>,
+    onSubmitAnswers: (String) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    var selectedAnswers by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var customAnswers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var submitted by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.surfaceElevated)
+            .border(1.dp, if (submitted) colors.royalGold.copy(alpha = 0.4f) else colors.royalGold, RoundedCornerShape(16.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    KaivoIcons.icon("sparkles"),
+                    contentDescription = null,
+                    tint = colors.royalGold,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Clarification & Plan Options",
+                    style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.inkPrimary,
+                )
+            }
+
+            if (!introMessage.isNullOrBlank()) {
+                Text(
+                    text = introMessage,
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            }
+
+            // Questions list
+            questions.forEachIndexed { index, q ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${index + 1}. ${q.question}",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkPrimary,
+                    )
+
+                    // Options chips
+                    val selectedForQ = selectedAnswers[q.id].orEmpty()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        q.options.forEach { opt ->
+                            val isSelected = opt in selectedForQ
+                            val chipBg = if (isSelected) colors.royalGold.copy(alpha = 0.25f) else Color(0xFF26262E)
+                            val chipBorder = if (isSelected) colors.royalGold else colors.hairline
+                            val chipTextColor = if (isSelected) colors.royalGold else colors.inkPrimary
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(chipBg)
+                                    .border(1.dp, chipBorder, RoundedCornerShape(20.dp))
+                                    .clickable(enabled = !submitted) {
+                                        val newSelection = if (q.type == "multi") {
+                                            if (isSelected) selectedForQ - opt else selectedForQ + opt
+                                        } else {
+                                            listOf(opt)
+                                        }
+                                        selectedAnswers = selectedAnswers + (q.id to newSelection)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isSelected) {
+                                        Text(text = "✓", color = colors.royalGold, fontWeight = FontWeight.Bold)
+                                    }
+                                    Text(
+                                        text = opt,
+                                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                                        color = chipTextColor,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Custom text input for "Something else / Other"
+                    if (!submitted) {
+                        var customText by remember { mutableStateOf(customAnswers[q.id].orEmpty()) }
+                        OutlinedTextField(
+                            value = customText,
+                            onValueChange = {
+                                customText = it
+                                customAnswers = customAnswers + (q.id to it)
+                            },
+                            placeholder = {
+                                Text(
+                                    text = "Or type your custom preference...",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary.copy(alpha = 0.6f),
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(color = colors.inkPrimary),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.royalGold,
+                                unfocusedBorderColor = colors.hairline,
+                                focusedContainerColor = Color(0xFF1E1E24),
+                                unfocusedContainerColor = Color(0xFF1E1E24),
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                        )
+                    }
+                }
+            }
+
+            // Submit Button
+            if (!submitted) {
+                val hasAnySelection = selectedAnswers.values.any { it.isNotEmpty() } || customAnswers.values.any { it.isNotBlank() }
+                Button(
+                    onClick = {
+                        submitted = true
+                        val answerSummary = buildString {
+                            appendLine("User clarifications for the workflow plan:")
+                            questions.forEach { q ->
+                                val selected = selectedAnswers[q.id].orEmpty().joinToString(", ")
+                                val custom = customAnswers[q.id]?.trim().orEmpty()
+                                val combined = listOf(selected, custom).filter { it.isNotBlank() }.joinToString(" / ")
+                                appendLine("- ${q.question}: ${if (combined.isNotBlank()) combined else "(default)"}")
+                            }
+                        }
+                        onSubmitAnswers(answerSummary)
+                    },
+                    enabled = hasAnySelection,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.royalGold,
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color(0xFF2C2C34),
+                        disabledContentColor = colors.inkSecondary,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Continue with Selected Options →",
+                        fontWeight = FontWeight.Bold,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF162D20))
+                        .padding(8.dp),
+                ) {
+                    Text(text = "✓", color = Color(0xFF4CAF50), fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Preferences submitted to Assistant. Generating workflow...",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF4CAF50),
+                    )
                 }
             }
         }

@@ -49,7 +49,7 @@ class SubAgentRegistry(
                     appendLine("Your role is to construct, restructure, and optimize the workflow graph (DAG topology) to meet the user's requirements.")
                     appendLine()
                     appendLine("Responsibilities:")
-                    appendLine("1. Choose the optimal Trigger step for the workflow.")
+                    appendLine("1. Choose the single optimal Trigger step for the workflow. (A workflow can have only ONE Trigger — never add multiple triggers. Use flow.if/flow.switch for multiple branches).")
                     appendLine("2. Add required Action, Logic, or Transformer steps to the draft.")
                     appendLine("3. Connect steps with appropriate ports (fromPort 0 is main output, 1 is secondary/true/false branch where applicable).")
                     appendLine("4. Verify there are no circular deadlocks or orphaned steps using check_flow.")
@@ -122,6 +122,7 @@ class SubAgentRegistry(
                 }
             },
             allowedToolNames = setOf(
+                "get_execution_logs",
                 "list_executions",
                 "get_execution",
                 "diagnose_failed_run",

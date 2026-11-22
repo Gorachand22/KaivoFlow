@@ -303,6 +303,8 @@ object AssistantTurnReducer {
             flowProposal = usable,
             toolCalls = records,
             thought = if (nothingHappened) null else trace(s, now, active = false),
+            questions = r.questions,
+            questionsIntro = r.questionsIntro,
             isStreaming = false,
             status = TurnStatus.Completed,
             timestamp = s.startedAtMs,

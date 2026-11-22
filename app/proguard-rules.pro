@@ -40,6 +40,9 @@
 -keep class app.cash.quickjs.** { *; }
 -keep interface app.cash.quickjs.** { *; }
 -keepclassmembers class app.cash.quickjs.** { *** _evaluate(...); *** _compile(...); *** _execute(...); *** _close(...); *** _memoryUsage(...); }
+-keep class com.dokar.quickjs.** { *; }
+-keep interface com.dokar.quickjs.** { *; }
+-keepclassmembers class com.dokar.quickjs.** { *; }
 
 # ---------------------------------------------------------------- Ktor / OkHttp
 -dontwarn org.slf4j.**

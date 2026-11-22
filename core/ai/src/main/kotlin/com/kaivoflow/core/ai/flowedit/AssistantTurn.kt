@@ -30,6 +30,9 @@ data class AssistantResult(
     val usage: Usage,
     /** Null on success; else a safe message (keys are already redacted). */
     val failure: String?,
+    /** Clarifying questions asked by the planner/agent when the user request is ambiguous. */
+    val questions: List<PlannerQuestion>? = null,
+    val questionsIntro: String? = null,
 )
 
 /**
@@ -41,7 +44,7 @@ class AssistantTurn(
     private val catalog: AssistantCatalog,
     private val approvals: ApprovalCallback? = null,
     private val redactor: Redactor = Redactor(),
-    private val limits: AgentLimits = AgentLimits(maxIterations = 8, maxToolCalls = 40, maxTotalTokens = 80_000, maxWallMs = 120_000, maxOutputTokens = 4_096),
+    private val limits: AgentLimits = AgentLimits(maxIterations = 15, maxToolCalls = 40, maxTotalTokens = 200_000, maxWallMs = 180_000, maxOutputTokens = 4_096),
     private val paramCheck: (String, Map<String, Any?>) -> List<String> = { _, _ -> emptyList() },
     private val newId: () -> String = { java.util.UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
@@ -60,6 +63,7 @@ class AssistantTurn(
         prompt: String,
         base: Flow?,
         history: List<ChatMessage>,
+        latestRun: com.kaivoflow.core.model.RunRecord? = null,
         onEvent: (suspend (AgentEvent) -> Unit)? = null,
     ): AssistantResult {
         val intent = AiTriageClassifier.classify(prompt)
@@ -78,7 +82,15 @@ class AssistantTurn(
         val draft = FlowDraft(base, start, newId, clock)
         val extraTools = extraToolsProvider?.invoke(draft).orEmpty()
         val memoryTools = com.kaivoflow.core.ai.memory.RecallMemoryTools(episodicStore, redactor).all
-        val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools() + memoryTools).distinctBy { it.name }
+
+        var pendingQuestions: List<PlannerQuestion>? = null
+        var pendingQuestionsIntro: String? = null
+        val questionsTool = SubmitQuestionsTool { intro, qs ->
+            pendingQuestions = qs
+            pendingQuestionsIntro = intro
+        }
+
+        val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools() + memoryTools + questionsTool).distinctBy { it.name }
 
         val subAgentRunner = SubAgentRunner(
             model = model,
@@ -122,7 +134,7 @@ class AssistantTurn(
             AssistantPrompt.instructions(catalog)
         }) + directivesSection
 
-        var result = loop.run(instructions, prompt, AssistantPrompt.flowContext(base, redactor), key, onEvent)
+        var result = loop.run(instructions, prompt, AssistantPrompt.flowContext(base, redactor, latestRun), key, onEvent)
 
         // Self-Healing Validation Loop:
         // If the draft was modified but has schema/validation errors, give the LLM structured feedback to self-heal
@@ -134,7 +146,7 @@ class AssistantTurn(
                 val feedback = "Self-Correction Required: The proposed workflow draft has validation errors:\n" +
                     errors.joinToString("\n") { "- $it" } +
                     "\nPlease use your edit tools (update_step_params, connect_steps, add_step) to resolve these errors."
-                result = loop.run(instructions, feedback, AssistantPrompt.flowContext(draft.flow, redactor), key, onEvent)
+                result = loop.run(instructions, feedback, AssistantPrompt.flowContext(draft.flow, redactor, latestRun), key, onEvent)
                 errors = FlowProposalValidator.validate(draft.flow, base, catalog)
             }
         }
@@ -156,7 +168,16 @@ class AssistantTurn(
             else -> FlowProposalParser.parse(result.text, base, catalog, newId, clock())
         }
         val warn = if (!result.isSuccess) "The assistant stopped early: ${result.error?.message}" else null
-        return AssistantResult(shown, proposal, draft.edits, result.trace, result.usage, if (warn != null && proposal == null) warn else null)
+        return AssistantResult(
+            text = shown,
+            proposal = proposal,
+            edits = draft.edits,
+            trace = result.trace,
+            usage = result.usage,
+            failure = if (warn != null && proposal == null) warn else null,
+            questions = pendingQuestions,
+            questionsIntro = pendingQuestionsIntro,
+        )
     }
 
     private fun draftWarnings(flow: Flow): List<String> = buildList {

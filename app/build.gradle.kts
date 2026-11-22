@@ -126,6 +126,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.ktor.client.okhttp)
+    implementation(files("$rootDir/libs/quickjs-android-1.0.18.aar"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

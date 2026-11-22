@@ -451,17 +451,85 @@ class NodeExecutorTest {
     @Test
     fun `code node returns whatever the script produces`() = runBlocking {
         val node = CodeNode()
-        val scripted = object : com.kaivoflow.core.engine.ExpressionEvaluator {
-            override fun evaluate(code: String, scope: Map<String, Any?>): Any? =
-                listOf(mapOf("doubled" to 20))
-        }
         val result = node.execute(
             ctx(
-                stepOf("code.javascript", params = mapOf("mode" to "all", "code" to "return 1")),
+                stepOf("code.javascript", params = mapOf("mode" to "all", "code" to "return [{ doubled: 20 }]")),
                 listOf(item("amount" to 10)),
-                evaluator = scripted,
             )
         )
-        assertEquals(20, result.port(0).single().json["doubled"])
+        assertEquals(20, (result.port(0).single().json["doubled"] as Number).toInt())
+    }
+
+    @Test
+    fun `code node executes complex ES2020 javascript with object spread and array transformations`() = runBlocking {
+        val node = CodeNode()
+        val script = """
+            // Real JavaScript execution test
+            function computeMetrics(leads) {
+                return leads.map((lead, idx) => {
+                    const baseScore = lead.json.score || 0;
+                    const bonus = lead.json.role === 'CEO' ? 20 : 10;
+                    return {
+                        ...lead.json,
+                        index: idx,
+                        finalScore: baseScore + bonus,
+                        tags: ['lead', lead.json.role.toLowerCase()],
+                        passed: (baseScore + bonus) >= 70
+                    };
+                });
+            }
+            return computeMetrics(${'$'}items);
+        """.trimIndent()
+
+        val result = node.execute(
+            ctx(
+                stepOf("code.javascript", params = mapOf("mode" to "all", "code" to script)),
+                listOf(
+                    item("name" to "Alice", "role" to "CEO", "score" to 60),
+                    item("name" to "Bob", "role" to "Developer", "score" to 40)
+                ),
+            )
+        )
+
+        val out = result.port(0)
+        assertEquals(2, out.size)
+
+        val alice = out[0].json
+        assertEquals("Alice", alice["name"])
+        assertEquals("CEO", alice["role"])
+        assertEquals(80, (alice["finalScore"] as Number).toInt())
+        assertEquals(true, alice["passed"])
+        assertEquals(listOf("lead", "ceo"), alice["tags"])
+
+        val bob = out[1].json
+        assertEquals("Bob", bob["name"])
+        assertEquals(50, (bob["finalScore"] as Number).toInt())
+        assertEquals(false, bob["passed"])
+    }
+
+    @Test
+    fun `code node per-item mode executes modern javascript`() = runBlocking {
+        val node = CodeNode()
+        val script = """
+            const original = ${'$'}json;
+            const rev = original.text.split('').reverse().join('');
+            return {
+                ...original,
+                reversed: rev,
+                len: original.text.length
+            };
+        """.trimIndent()
+
+        val result = node.execute(
+            ctx(
+                stepOf("code.javascript", params = mapOf("mode" to "item", "code" to script)),
+                listOf(item("text" to "kaivoflow")),
+            )
+        )
+
+        val itemOut = result.port(0).single().json
+        assertEquals("kaivoflow", itemOut["text"])
+        assertEquals("wolfoviak", itemOut["reversed"])
+        assertEquals(9, (itemOut["len"] as Number).toInt())
     }
 }
