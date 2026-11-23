@@ -145,7 +145,6 @@ class AiWorkflowAgent @Inject constructor(
 ) {
     internal var clock: () -> Long = System::currentTimeMillis
     internal var tickMs: Long = 1_000L
-    private val episodicStore: com.kaivoflow.core.ai.memory.EpisodicMemoryStore = com.kaivoflow.core.ai.memory.InMemoryEpisodicMemoryStore()
 
     /** The app's own validator, shown as a report. No hand-written per-Step rules, so it cannot drift from the catalog. */
     fun diagnose(flow: Flow): AiDiagnosisReport {
@@ -186,6 +185,20 @@ class AiWorkflowAgent @Inject constructor(
             return@channelFlow
         }
 
+        val trimmedPrompt = prompt.trim().lowercase().removeSuffix("!").removeSuffix(".").removeSuffix("?")
+        val isGreeting = trimmedPrompt in setOf("hi", "hy", "hello", "hey", "namaste", "hola", "greetings")
+        if (isGreeting && currentFlow == null && chatHistory.none { it.sender == MessageSender.User }) {
+            val welcome = AiChatMessage(
+                id = messageId,
+                sender = MessageSender.Assistant,
+                text = "Hello! I am your visual automation assistant. I can help you create flows, connect steps, test logic, and diagnose issues. What would you like to build?",
+                timestamp = clock(),
+                status = TurnStatus.Completed,
+            )
+            send(AgentStreamEvent.Finished(welcome))
+            return@channelFlow
+        }
+
         val redactor = Redactor(listOf(config.apiKey))
         val log = TurnJournal(journal, clock)
         val lock = Mutex()
@@ -211,16 +224,12 @@ class AiWorkflowAgent @Inject constructor(
         }
         try {
             val history = chatHistory.dropLast(1).takeLast(40)
+                .filter { it.sender == MessageSender.User || it.status == TurnStatus.Completed }
                 .map { msg ->
                     if (msg.sender == MessageSender.User) {
                         ChatMessage.user(msg.text)
                     } else {
-                        val content = if (msg.status == TurnStatus.Failed) {
-                            "[System notice: Prior turn ended with an error or was stopped early: ${msg.text.take(160)}]"
-                        } else {
-                            msg.text
-                        }
-                        ChatMessage.assistant(content)
+                        ChatMessage.assistant(msg.text)
                     }
                 }
             val turnLimits = AgentLimits(
@@ -253,11 +262,10 @@ class AiWorkflowAgent @Inject constructor(
                 },
                 userDirectives = preferences.directives,
                 temperature = 0.2,
-                episodicStore = episodicStore,
             )
             val latestRun = currentFlow?.id?.takeIf { it.isNotBlank() }?.let { fid ->
                 runRepository?.observeForFlow(fid, 1)?.firstOrNull()?.firstOrNull()
-            } ?: runRepository?.observeRecent(1)?.firstOrNull()?.firstOrNull()
+            }
 
             lock.withLock { progress() }
             val r = turn.run(prompt, currentFlow, history, latestRun = latestRun) { ev ->

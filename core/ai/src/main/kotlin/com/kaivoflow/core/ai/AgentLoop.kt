@@ -240,6 +240,9 @@ class AgentLoop(
 
             if (resp.toolCalls.isEmpty()) {
                 if (resp.text.isBlank() && carried.isBlank()) {
+                    if (state.toolCalls > 0) {
+                        return conclude(state, state.lastText.ifBlank { "" }, task, memoryKey)
+                    }
                     val why = if (resp.finish == FinishReason.Length) "The model returned no answer; it probably ran out of output tokens (limit ${limits.maxOutputTokens}) while thinking." else "The model returned no answer."
                     return fail(state, AgentOutcome.ModelFailed, "model_empty", why)
                 }

@@ -113,6 +113,32 @@ class FlowDraft(val original: Flow?, private val start: Flow, private val newId:
         return "Renamed the Flow"
     }
 
+    /**
+     * Automatically fixes missing connections when there is an unambiguous 1-to-1 candidate:
+     * exactly 1 step without outgoing connection and exactly 1 non-trigger step without incoming connection.
+     * Mirrors the reference builder's autoFixConnections pattern.
+     */
+    fun autoFixConnections(catalog: AssistantCatalog): List<String> {
+        val fixed = ArrayList<String>()
+        val nonTriggersWithoutIn = flow.steps.filter { !it.isTrigger && flow.streams.none { s -> s.toStepId == it.id } }
+        if (nonTriggersWithoutIn.size == 1) {
+            val to = nonTriggersWithoutIn.first()
+            val sourceCandidates = flow.steps.filter { s ->
+                s.id != to.id && flow.streams.none { it.fromStepId == s.id }
+            }
+            if (sourceCandidates.size == 1) {
+                val from = sourceCandidates.first()
+                val fromOutputs = catalog.spec(from.type)?.outputs ?: 1
+                if (fromOutputs > 0) {
+                    flow = flow.plusStream(StreamEdge("stream_${newId().take(6)}", from.id, to.id, 0)).copy(updatedAt = clock())
+                    record("auto_fix_connections", "Auto-connected \"${from.name}\" to \"${to.name}\"")
+                    fixed += "Auto-connected \"${from.name}\" to \"${to.name}\""
+                }
+            }
+        }
+        return fixed
+    }
+
     private fun fail(tool: String, text: String): String { record(tool, text, ok = false); return text }
 
     /** Marks a failure the tool wrapper reports as an error. */

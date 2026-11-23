@@ -30,6 +30,7 @@ class FlowEditTools(
         searchNodes(),
         getNodeSchema(),
         listCategories(),
+        getStepContext(),
         addStep(),
         connect(),
         disconnect(),
@@ -112,6 +113,57 @@ class FlowEditTools(
         ToolRisk.Read,
     ) {
         ToolOutcome(catalog.categoriesSummary())
+    }
+
+    private fun getStepContext() = T(
+        "get_step_context",
+        "Gets full context for a specific Step in the current workflow draft: its ID, type, upstream parent steps, downstream child steps, and currently configured parameters. Use before configuring or rewiring a step to understand its current state.",
+        obj(mapOf("step" to str), listOf("step")),
+        ToolRisk.Read,
+    ) { a ->
+        val query = args(a, "step")
+        val s = draft.find(query)
+        if (s == null) {
+            val names = draft.flow.steps.joinToString { it.name }
+            ToolOutcome("Step \"$query\" not found in draft. Available steps: $names", isError = true)
+        } else {
+            val parents = draft.flow.streams.filter { it.toStepId == s.id }.map { stream ->
+                val p = draft.flow.steps.find { it.id == stream.fromStepId }
+                "${p?.name ?: stream.fromStepId}${if (stream.fromPort != 0) "@${stream.fromPort}" else ""}"
+            }
+            val children = draft.flow.streams.filter { it.fromStepId == s.id }.map { stream ->
+                val c = draft.flow.steps.find { it.id == stream.toStepId }
+                "${c?.name ?: stream.toStepId}${if (stream.fromPort != 0) "@${stream.fromPort}" else ""}"
+            }
+            val desc = buildString {
+                appendLine("<step_context name=\"${s.name}\" id=\"${s.id}\">")
+                appendLine("Type: ${s.type}")
+                appendLine("Role: ${if (s.isTrigger) "Trigger (Start step)" else "Action / Transform"}")
+                appendLine()
+                if (parents.isNotEmpty()) {
+                    appendLine("Parent steps (upstream):")
+                    parents.forEach { appendLine("  ← $it") }
+                } else {
+                    appendLine("Parent steps: None (Entry step)")
+                }
+                appendLine()
+                if (children.isNotEmpty()) {
+                    appendLine("Child steps (downstream):")
+                    children.forEach { appendLine("  → $it") }
+                } else {
+                    appendLine("Child steps: None (Leaf step)")
+                }
+                appendLine()
+                appendLine("Parameters:")
+                if (s.params.isNotEmpty()) {
+                    appendLine(com.kaivoflow.core.ai.J.write(s.params))
+                } else {
+                    appendLine("  (no parameters set)")
+                }
+                appendLine("</step_context>")
+            }.trimEnd()
+            ToolOutcome(redactor.redact(desc))
+        }
     }
 
     private fun addStep() = edit(

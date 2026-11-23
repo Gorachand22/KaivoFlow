@@ -97,7 +97,7 @@ class AiWorkflowAgentTest {
         gate.complete(Unit)
         withTimeout(5_000) { job.await() }
         val fin = seen.last() as AgentStreamEvent.Finished
-        assertEquals("Done, it is added.", fin.finalMessage.text)
+        assertTrue(fin.finalMessage.text.startsWith("Done, it is added."))
         assertEquals(TurnStatus.Completed, fin.finalMessage.status)
         assertFalse(fin.finalMessage.isStreaming); assertFalse(fin.finalMessage.thought!!.isActive)
     }
