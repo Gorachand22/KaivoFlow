@@ -658,12 +658,17 @@ class AiAssistantViewModel @Inject constructor(
                             }
                         }
                         is AgentStreamEvent.Finished -> {
-                            val response = event.finalMessage.let {
-                                if (it.flowProposal != null) it.copy(baseUpdatedAt = base?.updatedAt) else it
+                            val response = event.finalMessage.let { msg ->
+                                if (msg.flowProposal != null) {
+                                    val targetBase = base ?: flowRepository.flow(msg.flowProposal.id)
+                                    msg.copy(baseUpdatedAt = targetBase?.updatedAt)
+                                } else msg
                             }
                             latest = response
+                            val targetFlow = base ?: response.flowProposal?.let { flowRepository.flow(it.id) }
                             _uiState.update { state ->
                                 state.copy(
+                                    currentFlow = state.currentFlow ?: targetFlow,
                                     messages = state.messages.map { if (it.id == streamingAssistantId) response else it },
                                     isGenerating = false,
                                     activeProposedFlow = response.flowProposal,

@@ -147,6 +147,10 @@ object InspectorSessions {
             val schema: SchemaNode? = runCatching {
                 pins.pinnedFor(flowId, id)?.ports?.getOrNull(port)?.let { items -> com.kaivoflow.core.model.SchemaInference.infer(items.asSequence()) }
                     ?: stepData.latestKey(flowId, id)?.let { stepData.schema(it, com.kaivoflow.core.engine.stepdata.Direction.Out, port) }
+                    ?: if (st.isTrigger) {
+                        val p = com.kaivoflow.core.engine.SparkSamples.payload(st, System.currentTimeMillis(), "", "test")
+                        com.kaivoflow.core.model.SchemaInference.infer(sequenceOf(com.kaivoflow.core.model.FlowData(json = p)))
+                    } else null
             }.getOrNull()
             ups += UpstreamStep(id, st.name, schema, isImmediate = true)
         }

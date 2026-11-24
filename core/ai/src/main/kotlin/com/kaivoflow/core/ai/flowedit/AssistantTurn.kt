@@ -207,10 +207,10 @@ class AssistantTurn(
         val proposal: ProposalCheck? = when {
             draft.changed -> {
                 draft.autoFixConnections(catalog)
-                val errors = FlowProposalValidator.validate(draft.flow, base, catalog)
+                val errors = FlowProposalValidator.validate(draft.flow, draft.original ?: base, catalog)
                 if (errors.isEmpty()) ProposalCheck(draft.flow, emptyList(), draftWarnings(draft.flow)) else ProposalCheck(null, errors, emptyList())
             }
-            else -> FlowProposalParser.parse(result.text, base, catalog, newId, clock())
+            else -> FlowProposalParser.parse(result.text, draft.original ?: base, catalog, newId, clock())
         }
         val warn = if (!result.isSuccess) "The assistant stopped early: ${result.error?.message}" else null
         return AssistantResult(

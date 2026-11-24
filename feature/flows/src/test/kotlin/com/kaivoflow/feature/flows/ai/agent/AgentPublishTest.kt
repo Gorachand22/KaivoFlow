@@ -96,9 +96,8 @@ class AgentPublishTest {
         assertTrue("limit_timeout" in refused(agent(settings = AgentSettings(timeoutSeconds = 1))))
         assertTrue("limit_rate" in refused(agent(settings = AgentSettings(rateLimitPerTool = 0))))
         assertTrue("deliver_unknown" in refused(agent(settings = AgentSettings(deliverResult = "sms"))))
-        assertTrue("tool_unavailable" in refused(agent(tools = listOf(AgentTool(type = "code", name = "Run")))))
-        assertTrue("web_search_unavailable" in refused(agent().copy(webSearchEnabled = true)))
-        assertTrue("trigger_unavailable" in refused(agent(triggers = listOf(AgentTrigger(type = "phone_event", name = "P")) + agent().triggers)))
+        assertTrue("tool_unavailable" in refused(agent(tools = listOf(AgentTool(type = "unknown_xyz", name = "Run")))))
+        assertTrue("trigger_unavailable" in refused(agent(triggers = listOf(AgentTrigger(type = "unknown_trigger", name = "P")) + agent().triggers)))
         assertTrue("schedule_invalid" in refused(agent(triggers = listOf(AgentTrigger(type = "schedule", name = "S")))))
         assertTrue("no_live_trigger" in refused(agent(triggers = listOf(AgentTrigger(type = "manual", name = "M")))))
         assertTrue("no_live_trigger" in refused(agent(triggers = emptyList())))
@@ -122,6 +121,22 @@ class AgentPublishTest {
         assertEquals(listOf("tool_not_unattended"), codes(r))
         val tool = (r.flow!!.step("agent")!!.params["tools"] as List<*>).single() as Map<*, *>
         assertEquals(false, tool["allowUnattended"])
+    }
+
+    @Test fun `web search compiles successfully and includes net http tool`() {
+        val r = compile(agent(tools = listOf(AgentTool(type = "web_search", name = "Web", allowUnattended = true))))
+        val flow = r.flow!!
+        val agentStep = flow.step("agent")!!
+        val tools = agentStep.params["tools"] as List<*>
+        val tool = tools.single() as Map<*, *>
+        assertEquals("net.http", tool["step"])
+        assertEquals(true, tool["allowUnattended"])
+    }
+
+    @Test fun `phone event trigger compiles to real device spark`() {
+        val r = compile(agent(triggers = listOf(AgentTrigger(type = "phone_event", name = "Incoming SMS", config = mapOf("event" to "sms")))))
+        val flow = r.flow!!
+        assertEquals(listOf("spark.sms", "ai.agent", "device.notify"), flow.steps.map { it.type })
     }
 
     @Test fun `memory gets a key from the trigger rules and webhook memory needs an explicit key`() {

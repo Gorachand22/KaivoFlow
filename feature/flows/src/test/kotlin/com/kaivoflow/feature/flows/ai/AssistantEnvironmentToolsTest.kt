@@ -4,11 +4,15 @@ import com.kaivoflow.core.ai.Redactor
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
 import com.kaivoflow.core.ai.flowedit.FlowDraft
 import com.kaivoflow.core.data.CredentialRepository
+import com.kaivoflow.core.data.DataTableRepository
 import com.kaivoflow.core.data.FlowRepository
 import com.kaivoflow.core.data.FlowSummary
 import com.kaivoflow.core.data.RunRepository
+import com.kaivoflow.core.data.WorkflowVariableRepository
 import com.kaivoflow.core.model.CredentialItem
 import com.kaivoflow.core.model.CredentialRef
+import com.kaivoflow.core.model.DataTable
+import com.kaivoflow.core.model.DataTableColumn
 import com.kaivoflow.core.model.Flow
 import com.kaivoflow.core.model.FlowData
 import com.kaivoflow.core.model.RunRecord
@@ -16,6 +20,7 @@ import com.kaivoflow.core.model.RunStatus
 import com.kaivoflow.core.model.StepNode
 import com.kaivoflow.core.model.StepRun
 import com.kaivoflow.core.model.StepRunStatus
+import com.kaivoflow.core.model.WorkflowVariable
 import com.kaivoflow.core.nodes.CatalogAliases
 import com.kaivoflow.core.nodes.NodeCatalog
 import com.kaivoflow.core.work.FlowEngine
@@ -111,8 +116,50 @@ class AssistantEnvironmentToolsTest {
         override suspend fun clearAll() {}
     }
 
-    private fun tools(flowEngine: FlowEngine? = null): List<com.kaivoflow.core.ai.AgentTool> {
-        val draft = FlowDraft(sampleFlow, sampleFlow, { "id" }, { 1000L })
+    private val fakeVarRepo = object : WorkflowVariableRepository {
+        override fun observeAll(): CoroutineFlow<List<WorkflowVariable>> = flowOf(
+            listOf(
+                WorkflowVariable(id = "v1", key = "BASE_API_URL", value = "https://api.test.com"),
+                WorkflowVariable(id = "v2", key = "ALERT_EMAIL", value = "admin@test.com", groupId = "ops-group"),
+            )
+        )
+        override fun observeForGroup(groupId: String): CoroutineFlow<List<WorkflowVariable>> = flowOf(
+            listOf(WorkflowVariable(id = "v2", key = "ALERT_EMAIL", value = "admin@test.com", groupId = groupId))
+        )
+        override suspend fun save(variable: WorkflowVariable) {}
+        override suspend fun delete(id: String) {}
+        override suspend fun resolveVariables(groupId: String?): Map<String, String> =
+            mapOf("BASE_API_URL" to "https://api.test.com")
+    }
+
+    private val fakeTableRepo = object : DataTableRepository {
+        override fun observeTables(): CoroutineFlow<List<DataTable>> = flowOf(
+            listOf(
+                DataTable(
+                    id = "tbl-1",
+                    name = "Subscribers",
+                    description = "Active push notification subscribers",
+                    columns = listOf(
+                        DataTableColumn(id = "c1", name = "user_id", type = "string"),
+                        DataTableColumn(id = "c2", name = "subscribed_at", type = "number"),
+                    ),
+                    rowCount = 42,
+                )
+            )
+        )
+        override suspend fun tableById(id: String): DataTable? = null
+        override suspend fun createTable(name: String, description: String, columns: List<DataTableColumn>): String = "tbl-1"
+        override suspend fun deleteTable(id: String) {}
+        override fun observeRows(tableId: String): CoroutineFlow<List<com.kaivoflow.core.model.DataTableRow>> = flowOf(emptyList())
+        override suspend fun rowsForTable(tableId: String): List<com.kaivoflow.core.model.DataTableRow> = emptyList()
+        override suspend fun insertRow(tableId: String, data: Map<String, Any?>): String = "row-1"
+        override suspend fun deleteRow(rowId: String) {}
+    }
+
+    private fun tools(
+        flowEngine: FlowEngine? = null,
+        draft: FlowDraft = FlowDraft(sampleFlow, sampleFlow, { "id" }, { 1000L }),
+    ): List<com.kaivoflow.core.ai.AgentTool> {
         return AssistantEnvironmentTools(
             draft = draft,
             flowRepository = fakeFlowRepo,
@@ -120,6 +167,8 @@ class AssistantEnvironmentToolsTest {
             flowEngine = flowEngine,
             credentialRepository = fakeCredRepo,
             sessionRepository = fakeSessionRepo,
+            variableRepository = fakeVarRepo,
+            dataTableRepository = fakeTableRepo,
             catalog = catalog,
             redactor = redactor,
         ).all
@@ -320,5 +369,50 @@ class AssistantEnvironmentToolsTest {
         assertFalse(result.isError)
         assertTrue(result.text.contains("<step name=\"Send Alert\""))
         assertFalse(result.text.contains("<step name=\"Manual Trigger\""))
+    }
+
+    @Test
+    fun `list_variables returns variable keys and safe expression references`() = runBlocking {
+        val tool = tools().first { it.name == "list_variables" }
+        val result = tool.execute(emptyMap())
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("BASE_API_URL"))
+        assertTrue(result.text.contains("{{ \$vars.BASE_API_URL }}"))
+        assertTrue(result.text.contains("ALERT_EMAIL"))
+        assertTrue(result.text.contains("{{ \$vars.ALERT_EMAIL }}"))
+    }
+
+    @Test
+    fun `list_data_tables returns table schema and columns`() = runBlocking {
+        val tool = tools().first { it.name == "list_data_tables" }
+        val result = tool.execute(emptyMap())
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("Subscribers"))
+        assertTrue(result.text.contains("user_id (string)"))
+        assertTrue(result.text.contains("subscribed_at (number)"))
+        assertTrue(result.text.contains("rows: 42"))
+    }
+
+    @Test
+    fun `test_step with destructive action simulates safely in sandbox`() = runBlocking {
+        val destructiveFlow = Flow(
+            id = "flow-del",
+            name = "Table Cleanup",
+            steps = persistentListOf(
+                StepNode(
+                    id = "del1",
+                    type = "logic.table",
+                    name = "Delete Old Row",
+                    params = persistentMapOf("action" to "delete", "table" to "Subscribers", "key" to "user_99"),
+                )
+            ),
+        )
+        val draft = FlowDraft(destructiveFlow, destructiveFlow, { "id" }, { 1000L })
+        val tool = tools(draft = draft).first { it.name == "test_step" }
+        val result = tool.execute(mapOf("step" to "del1"))
+        assertFalse(result.isError)
+        assertTrue(result.text.contains("Simulated in Sandbox"))
+        assertTrue(result.text.contains("Destructive operation intercepted"))
+        assertTrue(result.text.contains("deleted=true"))
     }
 }

@@ -36,6 +36,24 @@ class AgentStorageTest {
         assertEquals(a, back)
     }
 
+    @Test fun `sub-agents configuration round trips with custom model routing and specialist items`() {
+        val a = full().copy(
+            subAgents = SubAgentsConfig(
+                maxChildren = 15,
+                agents = listOf(
+                    SubAgentItem(id = "sa1", agentId = "agent-sub-1", name = "Specialist", iconEmoji = "🔬", useWhen = "Deep research", isEnabled = true)
+                ),
+                customModelRoutingEnabled = true,
+                lowDifficultyModel = "gemini-2.0-flash-lite",
+                mediumDifficultyModel = "gemini-2.5-flash",
+                highDifficultyModel = "gemini-2.5-pro",
+            )
+        )
+        val text = AgentJsonCodec.encode(a)
+        val back = (AgentJsonCodec.decode(text) as AgentJsonCodec.Decoded.Ok).agent
+        assertEquals(a.subAgents, back.subAgents)
+    }
+
     @Test fun `a version 1 file loads, an old isPublished flag is not honoured and unknown fields are ignored`() {
         val v1 = """{"id":"old","name":"Old","isPublished":true,"somethingNew":[1,2],"triggers":[{"type":"schedule","name":"S","config":{"cron":"0 9 * * *"}}],"tools":[{"type":"device","name":"N"}],"settings":{"maxIterations":4}}"""
         val a = (AgentJsonCodec.decode(v1) as AgentJsonCodec.Decoded.Ok).agent

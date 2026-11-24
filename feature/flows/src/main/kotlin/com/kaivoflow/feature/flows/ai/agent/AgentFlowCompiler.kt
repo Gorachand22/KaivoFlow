@@ -42,9 +42,21 @@ object AgentFlowCompiler {
         val unavailableTools: List<String>,
     )
 
-    /** Agent tool types that map to a real Step. Everything else has no runtime yet and is not offered to the model. */
-    internal val STEP_FOR_TYPE = mapOf("device" to "device.notify")
-    internal val FIXED_PARAMS = mapOf("device.notify" to mapOf<String, Any?>("mode" to "notification"))
+    /** Agent tool types that map to a real Step. */
+    internal val STEP_FOR_TYPE = mapOf(
+        "device" to "device.notify",
+        "web_search" to "net.http",
+        "workflow" to "flow.subflow",
+        "code" to "code.script",
+        "http" to "net.http",
+        "calendar" to "device.calendar_event",
+        "contacts" to "device.contact_lookup",
+        "table" to "logic.table",
+        "file" to "device.file",
+    )
+    internal val FIXED_PARAMS = mapOf(
+        "device.notify" to mapOf<String, Any?>("mode" to "notification"),
+    )
 
     /** Provider-safe, unique tool name; shared with the production compile so a tool has the same name in both. */
     internal fun toolName(t: AgentTool, step: String, used: MutableSet<String>): String {
@@ -65,18 +77,32 @@ object AgentFlowCompiler {
         val unavailable = ArrayList<String>()
         val used = HashSet<String>()
         val tools = ArrayList<Map<String, Any?>>()
-        agent.tools.filter { it.isEnabled }.forEach { t ->
-            val step = STEP_FOR_TYPE[t.type]
+        val effectiveTools = ArrayList<AgentTool>(agent.tools.filter { it.isEnabled })
+        if (agent.webSearchEnabled && effectiveTools.none { it.type == "web_search" || it.name.contains("Search", ignoreCase = true) }) {
+            effectiveTools.add(
+                AgentTool(
+                    type = "web_search",
+                    name = "Web Search",
+                    description = "Searches the web for up-to-date information, news, and answers",
+                    stepType = "net.http",
+                    params = mapOf("url" to "https://api.duckduckgo.com/"),
+                )
+            )
+        }
+        effectiveTools.forEach { t ->
+            val step = if (t.stepType.isNotBlank()) t.stepType else STEP_FOR_TYPE[t.type]
             if (step == null) {
                 unavailable += "${t.name} (${t.type}) has no implementation yet"
                 return@forEach
             }
             val name = toolName(t, step, used)
+            val baseParams = FIXED_PARAMS[step] ?: emptyMap()
+            val mergedParams = if (t.params.isNotEmpty()) baseParams + t.params else baseParams
             tools += mapOf(
                 "step" to step,
                 "name" to name,
                 "description" to t.description.take(300).ifBlank { t.name },
-                "params" to (FIXED_PARAMS[step] ?: emptyMap()),
+                "params" to mergedParams,
                 // A test run asks a person before any tool acts; nothing here may run on its own.
                 "allowUnattended" to false,
             )

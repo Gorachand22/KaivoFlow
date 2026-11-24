@@ -68,15 +68,19 @@ object StepTools {
     /** Fetch-style Steps: Read only when the author locked the address, otherwise the model could send data anywhere. */
     private val FETCH = setOf("net.http", "net.rss")
 
-    /** Not offerable: flow control, triggers and anything that would recurse into the AI family. */
+    /** Not offerable: triggers, spark triggers and anything that would recurse into the AI family.
+     * flow.subflow is offerable so an AI agent can compose and execute saved workflows as tools. */
     fun isOfferable(spec: NodeSpec): Boolean =
         !spec.isTrigger &&
             spec.role == NodeRole.Main &&
             spec.lifecycle != Lifecycle.Hidden && spec.lifecycle != Lifecycle.Removed &&
-            !spec.id.startsWith("ai.") && !spec.id.startsWith("flow.") && !spec.id.startsWith("spark.")
+            !spec.id.startsWith("ai.") &&
+            (!spec.id.startsWith("flow.") || spec.id == "flow.subflow") &&
+            !spec.id.startsWith("spark.")
 
     fun riskOf(stepType: String, fixed: Map<String, Any?> = emptyMap()): ToolRisk = when {
         stepType in READ -> ToolRisk.Read
+        stepType == "flow.subflow" -> ToolRisk.ExternalEffect
         stepType in FETCH -> {
             val urlLocked = fixed["url"]?.toString()?.isNotBlank() == true && !fixed["url"].toString().contains("{{")
             val getOnly = stepType == "net.rss" || fixed["method"]?.toString().equals("GET", true)

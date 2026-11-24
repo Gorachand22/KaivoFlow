@@ -467,8 +467,34 @@ class AgentLoop(
         )
     }
 
-    /** Keeps the history under [AgentLimits.maxContextChars] by stubbing the oldest tool results first. */
+    /**
+     * Compacts history to prevent context exhaustion and token budget blowup:
+     * 1. Proactively purges older tool responses (beyond the most recent 4) into a 1-line summary.
+     * 2. If total size still exceeds [AgentLimits.maxContextChars], replaces oldest tool results with [STUB].
+     */
     private fun compact(history: MutableList<ChatMessage>) {
+        val toolIndices = mutableListOf<Int>()
+        for (idx in history.indices) {
+            if (history[idx].role == Role.Tool) {
+                toolIndices.add(idx)
+            }
+        }
+        val toolsToSummarize = if (toolIndices.size > 4) toolIndices.dropLast(4) else emptyList()
+        for (idx in toolsToSummarize) {
+            val m = history[idx]
+            if (m.text != STUB && !m.text.startsWith("[Previous tool result:")) {
+                val toolName = m.toolName ?: m.toolCalls.firstOrNull()?.name ?: "tool"
+                val rawFirstLine = m.text.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                val snippet = if (rawFirstLine.length > 80) rawFirstLine.take(80) + "..." else rawFirstLine
+                val summary = if (m.isError) {
+                    "[Previous tool result: $toolName failed: $snippet]"
+                } else {
+                    "[Previous tool result: $toolName completed: $snippet]"
+                }
+                history[idx] = m.copy(text = summary)
+            }
+        }
+
         fun size() = history.sumOf { it.text.length + it.toolCalls.sumOf { c -> J.write(c.arguments).length } }
         var i = 0
         while (size() > limits.maxContextChars && i < history.size - 1) {

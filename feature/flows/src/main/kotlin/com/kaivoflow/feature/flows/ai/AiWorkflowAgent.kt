@@ -11,8 +11,10 @@ import com.kaivoflow.core.ai.Redactor
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
 import com.kaivoflow.core.ai.flowedit.AssistantTurn
 import com.kaivoflow.core.data.CredentialRepository
+import com.kaivoflow.core.data.DataTableRepository
 import com.kaivoflow.core.data.FlowRepository
 import com.kaivoflow.core.data.RunRepository
+import com.kaivoflow.core.data.WorkflowVariableRepository
 import com.kaivoflow.core.engine.IssueSeverity as EngineSeverity
 import com.kaivoflow.core.model.Flow
 import com.kaivoflow.core.work.FlowEngine
@@ -142,6 +144,8 @@ class AiWorkflowAgent @Inject constructor(
     private val flowEngine: FlowEngine? = null,
     private val credentialRepository: CredentialRepository? = null,
     private val sessionRepository: AiSessionRepository? = null,
+    private val variableRepository: WorkflowVariableRepository? = null,
+    private val dataTableRepository: DataTableRepository? = null,
 ) {
     internal var clock: () -> Long = System::currentTimeMillis
     internal var tickMs: Long = 1_000L
@@ -256,6 +260,8 @@ class AiWorkflowAgent @Inject constructor(
                         flowEngine = flowEngine,
                         credentialRepository = credentialRepository,
                         sessionRepository = sessionRepository,
+                        variableRepository = variableRepository,
+                        dataTableRepository = dataTableRepository,
                         catalog = catalog,
                         redactor = redactor,
                     ).all

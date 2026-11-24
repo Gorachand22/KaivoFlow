@@ -4,10 +4,12 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kaivoflow.core.data.CredentialRepository
+import com.kaivoflow.core.data.FlowRepository
+import com.kaivoflow.core.data.FlowSummary
 import com.kaivoflow.core.data.WorkflowVariableRepository
+import com.kaivoflow.core.ai.ApprovalRelay
 import com.kaivoflow.core.engine.CredentialExpr
 import com.kaivoflow.core.engine.GlobalScope
-import com.kaivoflow.core.ai.ApprovalRelay
 import com.kaivoflow.core.engine.HttpGateway
 import com.kaivoflow.core.engine.UniversalResolver
 import com.kaivoflow.core.engine.VariableResolution
@@ -69,8 +71,8 @@ object StarterTemplates {
             name = "Morning News Brief",
             emoji = "☀️",
             colorHex = 0xFFFF8A00,
-            description = "A short brief delivered every morning at 9am",
-            instructions = "You are a morning brief agent. Compile a short morning brief for the person: a greeting, today's date, and up to five points worth their attention. You have no web access, so say plainly when you do not know something instead of guessing.",
+            description = "Searches today's headlines and delivers a concise summary every morning at 9am",
+            instructions = "You are a news brief agent. Every morning at 9am, search the web for today's top headlines and compile a concise summary. For each story include a headline, a one-sentence summary, and a source link. Limit the brief to five stories.",
             triggers = listOf(
                 AgentTrigger(
                     type = "schedule",
@@ -80,15 +82,33 @@ object StarterTemplates {
                     isEnabled = true,
                 )
             ),
-            tools = emptyList(),
+            tools = listOf(
+                AgentTool(
+                    type = "web_search",
+                    name = "Web Search",
+                    description = "Searches the web for up-to-date headlines and news",
+                    isEnabled = true,
+                    allowUnattended = true,
+                    stepType = "net.http",
+                    params = mapOf("url" to "https://api.duckduckgo.com/"),
+                ),
+                AgentTool(
+                    type = "device",
+                    name = "Morning Notification",
+                    description = "Delivers morning summary to device notification",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
+            ),
+            isWebSearchEnabled = false,
         ),
         AgentTemplate(
             id = "email_triage",
             name = "Message & Email Triage",
             emoji = "✉️",
             colorHex = 0xFF10B981,
-            description = "Filters incoming messages and summarizes action items",
-            instructions = "You are an intelligent triage agent. Monitor incoming emails and messages, summarize urgent action items, and trigger priority notifications.",
+            description = "Filters incoming messages, summarizes action items, and schedules follow-ups",
+            instructions = "You are an intelligent triage agent. Monitor incoming messages, summarize urgent action items, and trigger priority notifications and calendar reminders.",
             triggers = listOf(
                 AgentTrigger(
                     type = "webhook",
@@ -103,6 +123,14 @@ object StarterTemplates {
                     name = "Priority Notification",
                     description = "Sends alerts for high-priority items",
                     isEnabled = true,
+                    allowUnattended = true,
+                ),
+                AgentTool(
+                    type = "calendar",
+                    name = "Calendar Reminder",
+                    description = "Creates follow-up events or reminders",
+                    isEnabled = true,
+                    allowUnattended = true,
                 ),
             ),
         ),
@@ -124,11 +152,83 @@ object StarterTemplates {
             ),
             tools = listOf(
                 AgentTool(
+                    type = "http",
+                    name = "HTTP Endpoint Check",
+                    description = "Sends HTTP request to check health endpoints",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
+                AgentTool(
                     type = "device",
                     name = "Critical Alert",
                     description = "Notifies on failed health check",
                     isEnabled = true,
+                    allowUnattended = true,
                 )
+            ),
+        ),
+        AgentTemplate(
+            id = "meeting_scheduler",
+            name = "Propose Meeting Times",
+            emoji = "📅",
+            colorHex = 0xFF0F766E,
+            description = "Finds open slots on the calendar and suggests coordinated meeting times",
+            instructions = "You are a scheduling agent. Check calendar events, find open time slots, and suggest meeting times that match requested durations. Confirm before booking.",
+            triggers = listOf(
+                AgentTrigger(
+                    type = "manual",
+                    name = "Manual Spark",
+                    description = "Runs when asked to schedule a meeting",
+                    isEnabled = true,
+                )
+            ),
+            tools = listOf(
+                AgentTool(
+                    type = "calendar",
+                    name = "Calendar Events",
+                    description = "Finds open slots and reads calendar events",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
+                AgentTool(
+                    type = "contacts",
+                    name = "Contact Lookup",
+                    description = "Looks up participant emails and details",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
+            ),
+        ),
+        AgentTemplate(
+            id = "lead_qualifier",
+            name = "Qualify Leads & Store Data",
+            emoji = "👥",
+            colorHex = 0xFF84CC16,
+            description = "Scores incoming leads, records them in data tables, and notifies sales",
+            instructions = "You are a lead qualification agent. Score new leads based on incoming data, record qualified records into the data table, and notify the sales team.",
+            triggers = listOf(
+                AgentTrigger(
+                    type = "webhook",
+                    name = "New Lead Webhook",
+                    description = "Triggered when a new lead submission arrives",
+                    isEnabled = true,
+                )
+            ),
+            tools = listOf(
+                AgentTool(
+                    type = "table",
+                    name = "Data Table",
+                    description = "Records and queries customer lead rows in data tables",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
+                AgentTool(
+                    type = "device",
+                    name = "Sales Alert",
+                    description = "Sends alert for high-priority leads",
+                    isEnabled = true,
+                    allowUnattended = true,
+                ),
             ),
         ),
     )
@@ -159,6 +259,8 @@ data class AgentBuilderUiState(
     val runSessions: List<AgentSession> = emptyList(),
     val publishNotice: AgentNotice? = null,
     val isPublishing: Boolean = false,
+    val availableWorkflows: List<FlowSummary> = emptyList(),
+    val availableAgents: List<CustomAgent> = emptyList(),
 ) {
     /** Test sessions and production Runs together, newest first. */
     val allSessions: List<AgentSession>
@@ -171,6 +273,7 @@ data class AgentBuilderUiState(
 @HiltViewModel
 class AgentBuilderViewModel @Inject constructor(
     private val agentRepository: AgentRepository,
+    private val flowRepository: FlowRepository,
     private val credentialRepository: CredentialRepository,
     private val http: HttpGateway,
     private val variableRepository: WorkflowVariableRepository,
@@ -193,9 +296,27 @@ class AgentBuilderViewModel @Inject constructor(
 
     init {
         observeCredentials()
+        observeWorkflows()
+        observeAgents()
         loadWorkspaceVars()
         loadProviderConfig()
         loadOrCreateAgent(agentId)
+    }
+
+    private fun observeWorkflows() {
+        viewModelScope.launch {
+            flowRepository.observeSummaries().collect { flows ->
+                _uiState.update { it.copy(availableWorkflows = flows) }
+            }
+        }
+    }
+
+    private fun observeAgents() {
+        viewModelScope.launch {
+            agentRepository.observeAgents().collect { agents ->
+                _uiState.update { it.copy(availableAgents = agents) }
+            }
+        }
     }
 
     /** Live badge and Run history come from the engine and the Run store, for the agent this screen edits. */
@@ -326,6 +447,7 @@ class AgentBuilderViewModel @Inject constructor(
                 instructions = defaultTemplate.instructions,
                 triggers = defaultTemplate.triggers,
                 tools = defaultTemplate.tools,
+                webSearchEnabled = defaultTemplate.isWebSearchEnabled,
             )
             _uiState.update { it.copy(agent = newAgent, selectedTemplateId = defaultTemplate.id) }
             watch(newAgent.id)
@@ -343,6 +465,7 @@ class AgentBuilderViewModel @Inject constructor(
                     instructions = template.instructions,
                     triggers = template.triggers,
                     tools = template.tools,
+                    webSearchEnabled = template.isWebSearchEnabled,
                 )
             )
         }
@@ -421,6 +544,82 @@ class AgentBuilderViewModel @Inject constructor(
                 if (t.id == toolId) t.copy(isEnabled = !t.isEnabled) else t
             }
             it.copy(agent = it.agent.copy(tools = updated))
+        }
+    }
+
+    fun addWorkflowTool(flowId: String, name: String, useWhen: String) {
+        val tool = AgentTool(
+            type = "workflow",
+            name = name.ifBlank { "Run Workflow" },
+            description = useWhen.ifBlank { "Executes saved workflow" },
+            isEnabled = true,
+            allowUnattended = true,
+            stepType = "flow.subflow",
+            params = mapOf("flowId" to flowId, "useWhen" to useWhen),
+        )
+        addTool(tool)
+    }
+
+    fun addSubAgent(item: SubAgentItem) {
+        _uiState.update { st ->
+            val updatedAgents = st.agent.subAgents.agents.filterNot { it.agentId == item.agentId } + item
+            val subConfig = st.agent.subAgents.copy(agents = updatedAgents)
+            val subTool = AgentTool(
+                type = "sub_agent",
+                name = item.name.ifBlank { "Sub-Agent" },
+                description = item.useWhen.ifBlank { "Delegated specialist sub-agent" },
+                isEnabled = item.isEnabled,
+                allowUnattended = true,
+                stepType = "flow.subflow",
+                params = mapOf("agentId" to item.agentId, "useWhen" to item.useWhen),
+            )
+            val updatedTools = st.agent.tools.filterNot { it.type == "sub_agent" && it.params["agentId"] == item.agentId } + subTool
+            st.copy(agent = st.agent.copy(subAgents = subConfig, tools = updatedTools))
+        }
+    }
+
+    fun removeSubAgent(subAgentId: String) {
+        _uiState.update { st ->
+            val target = st.agent.subAgents.agents.find { it.id == subAgentId }
+            val updatedAgents = st.agent.subAgents.agents.filterNot { it.id == subAgentId }
+            val subConfig = st.agent.subAgents.copy(agents = updatedAgents)
+            val updatedTools = if (target != null) {
+                st.agent.tools.filterNot { it.type == "sub_agent" && it.params["agentId"] == target.agentId }
+            } else st.agent.tools
+            st.copy(agent = st.agent.copy(subAgents = subConfig, tools = updatedTools))
+        }
+    }
+
+    fun toggleSubAgent(subAgentId: String, isEnabled: Boolean) {
+        _uiState.update { st ->
+            val target = st.agent.subAgents.agents.find { it.id == subAgentId }
+            val updatedAgents = st.agent.subAgents.agents.map { if (it.id == subAgentId) it.copy(isEnabled = isEnabled) else it }
+            val subConfig = st.agent.subAgents.copy(agents = updatedAgents)
+            val updatedTools = if (target != null) {
+                st.agent.tools.map {
+                    if (it.type == "sub_agent" && it.params["agentId"] == target.agentId) it.copy(isEnabled = isEnabled) else it
+                }
+            } else st.agent.tools
+            st.copy(agent = st.agent.copy(subAgents = subConfig, tools = updatedTools))
+        }
+    }
+
+    fun updateSubAgentSettings(
+        maxChildren: Int,
+        customModelRoutingEnabled: Boolean,
+        lowDifficultyModel: String,
+        mediumDifficultyModel: String,
+        highDifficultyModel: String,
+    ) {
+        _uiState.update { st ->
+            val subConfig = st.agent.subAgents.copy(
+                maxChildren = maxChildren.coerceIn(1, 20),
+                customModelRoutingEnabled = customModelRoutingEnabled,
+                lowDifficultyModel = lowDifficultyModel,
+                mediumDifficultyModel = mediumDifficultyModel,
+                highDifficultyModel = highDifficultyModel,
+            )
+            st.copy(agent = st.agent.copy(subAgents = subConfig))
         }
     }
 

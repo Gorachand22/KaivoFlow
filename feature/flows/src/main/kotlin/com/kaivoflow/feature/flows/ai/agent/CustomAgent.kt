@@ -20,7 +20,7 @@ data class AgentTrigger(
  */
 data class AgentTool(
     val id: String = UUID.randomUUID().toString(),
-    val type: String, // "web_search", "workflow", "code", "device", "sub_agent"
+    val type: String, // "web_search", "workflow", "code", "device", "sub_agent", "http", "calendar", "contacts", "table", "file"
     val name: String,
     val description: String = "",
     val isEnabled: Boolean = true,
@@ -29,6 +29,8 @@ data class AgentTool(
      * false. A tool that is not listed here is not offered to the model in an unattended run (see AgentNode).
      */
     val allowUnattended: Boolean = false,
+    val stepType: String = "",
+    val params: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -87,6 +89,31 @@ data class AgentSession(
 )
 
 /**
+ * Sub-agent configuration attached to the parent agent.
+ * Matches reference platform specification for child delegation.
+ */
+data class SubAgentItem(
+    val id: String = UUID.randomUUID().toString(),
+    val agentId: String = "",
+    val name: String = "",
+    val iconEmoji: String = "🤖",
+    val useWhen: String = "",
+    val isEnabled: Boolean = true,
+)
+
+/**
+ * Sub-agent routing policy and model mapping by task difficulty.
+ */
+data class SubAgentsConfig(
+    val maxChildren: Int = 10,
+    val agents: List<SubAgentItem> = emptyList(),
+    val customModelRoutingEnabled: Boolean = false,
+    val lowDifficultyModel: String = "",
+    val mediumDifficultyModel: String = "",
+    val highDifficultyModel: String = "",
+)
+
+/**
  * Sovereign Custom Agent built manually by the user.
  * Serverless, pure Kotlin model with full persistence.
  */
@@ -102,6 +129,7 @@ data class CustomAgent(
     val skills: List<AgentSkill> = emptyList(),
     val triggers: List<AgentTrigger> = emptyList(),
     val tools: List<AgentTool> = emptyList(),
+    val subAgents: SubAgentsConfig = SubAgentsConfig(),
     val knowledge: List<AgentKnowledgeItem> = emptyList(),
     val webSearchEnabled: Boolean = false,
     val crossSessionMemoryEnabled: Boolean = false,

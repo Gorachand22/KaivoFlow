@@ -127,6 +127,8 @@ class AutoContinuationTest {
         assertTrue(instructions.contains("Execute in Structured Batches"))
         assertTrue(instructions.contains("Be extremely concise in your visible responses"))
         assertTrue(instructions.contains("get_step_context"))
+        assertTrue(instructions.contains("Sub-Workflows & Modular Composition"))
+        assertTrue(instructions.contains("flow.subflow"))
     }
 
     @Test
@@ -162,5 +164,36 @@ class AutoContinuationTest {
         assertEquals(1, fixed.size)
         assertEquals(1, draft.flow.streams.size)
         assertEquals("Notification Action", draft.flow.step(draft.flow.streams.first().toStepId)?.name)
+    }
+
+    @Test
+    fun agentLoopCompactsOlderToolResponsesBeyondRecentFour() = runBlocking {
+        val script = (1..5).map { call("test_tool", mapOf("step" to it), id = "c$it") } + say("All done!")
+        val model = ScriptedModel(script.map { r -> { _: ChatRequest -> r } }.toMutableList())
+        val tool = object : com.kaivoflow.core.ai.AgentTool {
+            override val name = "test_tool"
+            override val description = "test"
+            override val parameters = mapOf("type" to "object", "properties" to mapOf("step" to mapOf("type" to "integer")))
+            override val risk = com.kaivoflow.core.ai.ToolRisk.Read
+            override suspend fun execute(arguments: Map<String, Any?>) =
+                com.kaivoflow.core.ai.ToolOutcome("Detailed output for step ${arguments["step"]} with long text and lots of tokens")
+        }
+        val loop = com.kaivoflow.core.ai.AgentLoop(
+            model = model,
+            tools = com.kaivoflow.core.ai.ToolRegistry(listOf(tool)),
+            policy = com.kaivoflow.core.ai.ApprovalPolicy(com.kaivoflow.core.ai.ApprovalHost.Interactive, null),
+            limits = AgentLimits(maxIterations = 10),
+        )
+        val res = loop.run(null, "Run 5 steps", null)
+        assertTrue(res.isSuccess)
+        assertEquals("All done!", res.text)
+
+        val lastRequest = model.requests.last()
+        val toolMessages = lastRequest.messages.filter { it.role == com.kaivoflow.core.ai.Role.Tool }
+        assertEquals(5, toolMessages.size)
+        // Earliest tool call (index 0) must be summarized
+        assertTrue(toolMessages[0].text.startsWith("[Previous tool result:"))
+        // Most recent 4 tool calls (indices 1..4) should preserve their full output
+        assertTrue(toolMessages[4].text.contains("Detailed output for step 5"))
     }
 }

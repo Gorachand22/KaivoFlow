@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaivoflow.core.data.FlowSummary
 import com.kaivoflow.core.design.KaivoIcons
 import com.kaivoflow.core.design.KaivoShapes
 import com.kaivoflow.core.design.KaivoTheme
@@ -93,6 +95,8 @@ fun AgentBuilderScreen(
 
     var showAddTriggerDialog by remember { mutableStateOf(false) }
     var showAddToolDialog by remember { mutableStateOf(false) }
+    var showAddWorkflowDialog by remember { mutableStateOf(false) }
+    var showAddSubAgentDialog by remember { mutableStateOf(false) }
     var showAddKnowledgeDialog by remember { mutableStateOf(false) }
     var showAddSkillDialog by remember { mutableStateOf(false) }
     var showIconPickerDialog by remember { mutableStateOf(false) }
@@ -170,6 +174,10 @@ fun AgentBuilderScreen(
                             onToggleToolUnattended = viewModel::setToolUnattended,
                             onDeleteTool = viewModel::removeTool,
                             onAddTool = { showAddToolDialog = true },
+                            onAddWorkflow = { showAddWorkflowDialog = true },
+                            onAddSubAgent = { showAddSubAgentDialog = true },
+                            onToggleSubAgent = viewModel::toggleSubAgent,
+                            onRemoveSubAgent = viewModel::removeSubAgent,
                             onAddSkill = { showAddSkillDialog = true },
                             onRemoveSkill = viewModel::removeSkill,
                             onToggleWebSearch = viewModel::toggleWebSearch,
@@ -192,9 +200,11 @@ fun AgentBuilderScreen(
                     AgentBuilderTab.Settings -> {
                         AgentSettingsTabView(
                             settings = state.agent.settings,
+                            subAgents = state.agent.subAgents,
                             agentModel = state.agent.model,
                             availableModels = state.providerConfig.effectiveModels,
                             onSettingsChange = viewModel::updateSettings,
+                            onSubAgentsChange = viewModel::updateSubAgentSettings,
                         )
                     }
                 }
@@ -260,6 +270,29 @@ fun AgentBuilderScreen(
             onAdd = { tool ->
                 viewModel.addTool(tool)
                 showAddToolDialog = false
+            },
+        )
+    }
+
+    if (showAddWorkflowDialog) {
+        AddWorkflowDialog(
+            availableWorkflows = state.availableWorkflows,
+            onDismiss = { showAddWorkflowDialog = false },
+            onAdd = { flowId, name, useWhen ->
+                viewModel.addWorkflowTool(flowId, name, useWhen)
+                showAddWorkflowDialog = false
+            },
+        )
+    }
+
+    if (showAddSubAgentDialog) {
+        AddSubAgentDialog(
+            availableAgents = state.availableAgents,
+            currentAgentId = state.agent.id,
+            onDismiss = { showAddSubAgentDialog = false },
+            onAdd = { subAgentItem ->
+                viewModel.addSubAgent(subAgentItem)
+                showAddSubAgentDialog = false
             },
         )
     }
@@ -515,6 +548,10 @@ private fun AgentBuildTabView(
     onToggleToolUnattended: (String, Boolean) -> Unit,
     onDeleteTool: (String) -> Unit,
     onAddTool: () -> Unit,
+    onAddWorkflow: () -> Unit,
+    onAddSubAgent: () -> Unit,
+    onToggleSubAgent: (String, Boolean) -> Unit,
+    onRemoveSubAgent: (String) -> Unit,
     onAddSkill: () -> Unit,
     onRemoveSkill: (String) -> Unit,
     onToggleWebSearch: (Boolean) -> Unit,
@@ -950,24 +987,22 @@ private fun AgentBuildTabView(
                         Text("+ Add tool", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = onAddTool,
-                        enabled = false,
+                        onClick = onAddWorkflow,
                         shape = KaivoShapes.chip,
                         border = BorderStroke(1.dp, colors.hairline),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text("+ Workflow · soon", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                        Text("+ Workflow", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
-                        onClick = onAddTool,
-                        enabled = false,
+                        onClick = onAddSubAgent,
                         shape = KaivoShapes.chip,
                         border = BorderStroke(1.dp, colors.hairline),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text("+ Sub-agent · soon", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                        Text("+ Sub-agent", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -1018,6 +1053,57 @@ private fun AgentBuildTabView(
                     }
                 }
 
+                // Sub-agents list
+                if (agent.subAgents.agents.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Sub-agents (${agent.subAgents.agents.size})",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.inkSecondary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        agent.subAgents.agents.forEach { subAgent ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(KaivoShapes.chip)
+                                    .background(colors.canvasVoid)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(subAgent.iconEmoji, fontSize = 16.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(subAgent.name, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
+                                    Text(
+                                        text = if (subAgent.useWhen.isNotBlank()) subAgent.useWhen else "Specialist sub-agent",
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Switch(
+                                    checked = subAgent.isEnabled,
+                                    onCheckedChange = { onToggleSubAgent(subAgent.id, it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.royalGold,
+                                        checkedTrackColor = colors.royalGold.copy(alpha = 0.4f),
+                                    ),
+                                )
+                                Icon(
+                                    KaivoIcons.icon("close"),
+                                    contentDescription = "Remove sub-agent",
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(14.dp).clickable { onRemoveSubAgent(subAgent.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
 
                 // Web search capability toggle
@@ -1032,13 +1118,13 @@ private fun AgentBuildTabView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Web search",
+                            text = "Web search (Coming soon)",
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.inkPrimary,
                         )
                         Text(
-                            text = "Coming soon. Web search is not available yet",
+                            text = "Searches the web for up-to-date headlines and answers. Disabled by default.",
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -1049,23 +1135,15 @@ private fun AgentBuildTabView(
                             .clip(KaivoShapes.chip)
                             .background(if (agent.webSearchEnabled) colors.royalGold else colors.surfaceCard)
                             .border(1.dp, colors.hairline, KaivoShapes.chip)
-                            .clickable(enabled = agent.webSearchEnabled) { onToggleWebSearch(false) }
+                            .clickable { onToggleWebSearch(!agent.webSearchEnabled) }
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (agent.webSearchEnabled) "On, not available. Tap to turn off" else "Coming soon",
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (agent.webSearchEnabled) Color.Black else colors.inkPrimary,
-                            )
-                            Icon(
-                                KaivoIcons.icon("dropdown"),
-                                contentDescription = null,
-                                tint = if (agent.webSearchEnabled) Color.Black else colors.inkSecondary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
+                        Text(
+                            text = if (agent.webSearchEnabled) "Enabled (Preview)" else "Disabled (Default)",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (agent.webSearchEnabled) Color.Black else colors.inkPrimary,
+                        )
                     }
                 }
             }
@@ -1386,16 +1464,21 @@ private fun AgentSessionsTabView(
 @Composable
 private fun AgentSettingsTabView(
     settings: AgentSettings,
+    subAgents: SubAgentsConfig,
     agentModel: String,
     availableModels: List<String>,
     onSettingsChange: (AgentSettings) -> Unit,
+    onSubAgentsChange: (maxChildren: Int, customModelRouting: Boolean, lowModel: String, medModel: String, highModel: String) -> Unit,
 ) {
     val colors = KaivoTheme.colors
     var reasoningEnabled by remember { mutableStateOf(false) }
     var promptCachingEnabled by remember { mutableStateOf(true) }
-    var customModelRouting by remember { mutableStateOf(false) }
+    var customModelRouting by remember(subAgents.customModelRoutingEnabled) { mutableStateOf(subAgents.customModelRoutingEnabled) }
+    var lowModel by remember(subAgents.lowDifficultyModel) { mutableStateOf(subAgents.lowDifficultyModel) }
+    var medModel by remember(subAgents.mediumDifficultyModel) { mutableStateOf(subAgents.mediumDifficultyModel) }
+    var highModel by remember(subAgents.highDifficultyModel) { mutableStateOf(subAgents.highDifficultyModel) }
     var availableInMcp by remember { mutableStateOf(false) }
-    var maxParallelSubAgents by remember { mutableStateOf("10") }
+    var maxParallelSubAgents by remember(subAgents.maxChildren) { mutableStateOf(subAgents.maxChildren.toString()) }
     var toolConcurrency by remember { mutableStateOf("5") }
     var maxIterations by remember { mutableStateOf(settings.maxIterations.toString()) }
     var tokenBudget by remember { mutableStateOf(settings.maxTotalTokens.toString()) }
@@ -1427,27 +1510,72 @@ private fun AgentSettingsTabView(
             }
         }
 
-        // Card 2: Sub-agents (matching Screenshot 3)
+        // Card 2: Sub-agents (matching reference platform architecture)
         item {
             CardSection(
                 title = "Sub-agents",
-                subtitle = "Coming soon",
-                headerBadge = "Coming soon",
+                subtitle = "Configure how specialist child agents are spawned and routed",
             ) {
                 SettingInputRow(
                     label = "Max parallel sub-agents",
-                    subtitle = "How many sub-agents this agent can run at the same time (1-20)",
+                    subtitle = "How many sub-agents this agent can run at the same time (1-20, default 10)",
                     value = maxParallelSubAgents,
-                    onValueChange = { maxParallelSubAgents = it },
-                    enabled = false,
+                    onValueChange = { input ->
+                        maxParallelSubAgents = input
+                        val parsed = input.toIntOrNull()?.coerceIn(1, 20) ?: 10
+                        onSubAgentsChange(parsed, customModelRouting, lowModel, medModel, highModel)
+                    },
+                    enabled = true,
                 )
                 SettingToggleRow(
                     label = "Custom model routing",
                     subtitle = "Use different models for low, medium, or high difficulty tasks",
                     checked = customModelRouting,
-                    onCheckedChange = { customModelRouting = it },
-                    enabled = false,
+                    onCheckedChange = { checked ->
+                        customModelRouting = checked
+                        val parsed = maxParallelSubAgents.toIntOrNull()?.coerceIn(1, 20) ?: 10
+                        onSubAgentsChange(parsed, checked, lowModel, medModel, highModel)
+                    },
+                    enabled = true,
                 )
+                if (customModelRouting) {
+                    Spacer(Modifier.height(4.dp))
+                    DifficultyModelPicker(
+                        label = "Low difficulty model",
+                        subtitle = "Fast, lightweight model for routine lookups and extraction",
+                        currentModel = lowModel,
+                        availableModels = availableModels,
+                        onSelect = { selected ->
+                            lowModel = selected
+                            val parsed = maxParallelSubAgents.toIntOrNull()?.coerceIn(1, 20) ?: 10
+                            onSubAgentsChange(parsed, customModelRouting, selected, medModel, highModel)
+                        },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    DifficultyModelPicker(
+                        label = "Medium difficulty model",
+                        subtitle = "Balanced model for data transformation and summaries",
+                        currentModel = medModel,
+                        availableModels = availableModels,
+                        onSelect = { selected ->
+                            medModel = selected
+                            val parsed = maxParallelSubAgents.toIntOrNull()?.coerceIn(1, 20) ?: 10
+                            onSubAgentsChange(parsed, customModelRouting, lowModel, selected, highModel)
+                        },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    DifficultyModelPicker(
+                        label = "High difficulty model",
+                        subtitle = "Most capable model for deep reasoning and code generation",
+                        currentModel = highModel,
+                        availableModels = availableModels,
+                        onSelect = { selected ->
+                            highModel = selected
+                            val parsed = maxParallelSubAgents.toIntOrNull()?.coerceIn(1, 20) ?: 10
+                            onSubAgentsChange(parsed, customModelRouting, lowModel, medModel, selected)
+                        },
+                    )
+                }
             }
         }
 
@@ -2128,6 +2256,395 @@ private fun IconPickerDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
             ) {
                 Text("Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.inkSecondary) }
+        },
+        containerColor = colors.canvasVoid,
+    )
+}
+
+@Composable
+private fun DifficultyModelPicker(
+    label: String,
+    subtitle: String,
+    currentModel: String,
+    availableModels: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(KaivoShapes.medallion)
+            .background(colors.surfaceCard)
+            .border(1.dp, colors.hairline, KaivoShapes.medallion)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.inkPrimary,
+        )
+        Text(
+            text = subtitle,
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+            color = colors.inkSecondary,
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(KaivoShapes.chip)
+                    .background(colors.canvasVoid)
+                    .border(1.dp, colors.hairline, KaivoShapes.chip)
+                    .clickable { expanded = true }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = currentModel.ifBlank { "Default Agent Model" },
+                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                    )
+                    Text("▼", fontSize = 10.sp, color = colors.inkSecondary)
+                }
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(colors.surfaceCard),
+            ) {
+                val models = if (availableModels.isNotEmpty()) availableModels else listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite")
+                models.forEach { m ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = m,
+                                color = if (m == currentModel) colors.royalGold else colors.inkPrimary,
+                                fontWeight = if (m == currentModel) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        },
+                        onClick = {
+                            onSelect(m)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddWorkflowDialog(
+    availableWorkflows: List<FlowSummary>,
+    onDismiss: () -> Unit,
+    onAdd: (flowId: String, name: String, useWhen: String) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    var selectedFlow by remember { mutableStateOf<FlowSummary?>(availableWorkflows.firstOrNull()) }
+    var useWhen by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Attach Workflow as Tool", color = colors.inkPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (availableWorkflows.isEmpty()) {
+                    Text(
+                        text = "No saved workflows found in workspace. Create and save a workflow first to attach it as an executable agent tool.",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                } else {
+                    Text(
+                        text = "Select a workspace workflow to invoke as a tool:",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(availableWorkflows) { flow ->
+                            val isSelected = flow.id == selectedFlow?.id
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(KaivoShapes.chip)
+                                    .background(if (isSelected) colors.royalGold.copy(alpha = 0.15f) else colors.surfaceCard)
+                                    .border(1.dp, if (isSelected) colors.royalGold else colors.hairline, KaivoShapes.chip)
+                                    .clickable { selectedFlow = flow }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = flow.name,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${flow.stepCount} steps",
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Text("✓", color = colors.royalGold, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = useWhen,
+                        onValueChange = { useWhen = it },
+                        label = { Text("When should the agent call this?") },
+                        placeholder = { Text("e.g. Call this workflow when order status needs updating...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.royalGold,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedTextColor = colors.inkPrimary,
+                            unfocusedTextColor = colors.inkPrimary,
+                        ),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    selectedFlow?.let { flow ->
+                        onAdd(flow.id, flow.name, useWhen.trim())
+                    }
+                },
+                enabled = selectedFlow != null,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
+                shape = KaivoShapes.chip,
+            ) {
+                Text("Add Workflow Tool", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.inkSecondary) }
+        },
+        containerColor = colors.canvasVoid,
+    )
+}
+
+@Composable
+private fun AddSubAgentDialog(
+    availableAgents: List<CustomAgent>,
+    currentAgentId: String,
+    onDismiss: () -> Unit,
+    onAdd: (SubAgentItem) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    val attachableAgents = remember(availableAgents, currentAgentId) {
+        availableAgents.filter { it.id != currentAgentId }
+    }
+    var mode by remember { mutableStateOf(if (attachableAgents.isNotEmpty()) 0 else 1) } // 0 = Saved, 1 = Inline
+    var selectedSavedAgent by remember { mutableStateOf(attachableAgents.firstOrNull()) }
+    var inlineName by remember { mutableStateOf("") }
+    var inlineEmoji by remember { mutableStateOf("🤖") }
+    var useWhen by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Attach Sub-Agent", color = colors.inkPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (attachableAgents.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { mode = 0 },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (mode == 0) colors.royalGold.copy(alpha = 0.2f) else Color.Transparent,
+                            ),
+                            border = BorderStroke(1.dp, if (mode == 0) colors.royalGold else colors.hairline),
+                            shape = KaivoShapes.chip,
+                        ) {
+                            Text("Saved Agent", color = colors.inkPrimary, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { mode = 1 },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (mode == 1) colors.royalGold.copy(alpha = 0.2f) else Color.Transparent,
+                            ),
+                            border = BorderStroke(1.dp, if (mode == 1) colors.royalGold else colors.hairline),
+                            shape = KaivoShapes.chip,
+                        ) {
+                            Text("New Specialist", color = colors.inkPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (mode == 0 && attachableAgents.isNotEmpty()) {
+                    Text(
+                        text = "Select an existing agent to delegate sub-tasks to:",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(attachableAgents) { a ->
+                            val isSelected = a.id == selectedSavedAgent?.id
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(KaivoShapes.chip)
+                                    .background(if (isSelected) colors.royalGold.copy(alpha = 0.15f) else colors.surfaceCard)
+                                    .border(1.dp, if (isSelected) colors.royalGold else colors.hairline, KaivoShapes.chip)
+                                    .clickable { selectedSavedAgent = a }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(a.iconEmoji, fontSize = 18.sp)
+                                        Column {
+                                            Text(
+                                                text = a.name,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = colors.inkPrimary,
+                                            )
+                                            Text(
+                                                text = a.instructions.ifBlank { "Custom Agent" },
+                                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                                color = colors.inkSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (isSelected) {
+                                        Text("✓", color = colors.royalGold, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = inlineEmoji,
+                            onValueChange = { inlineEmoji = it.take(2) },
+                            label = { Text("Icon") },
+                            modifier = Modifier.width(64.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.royalGold,
+                                unfocusedBorderColor = colors.hairline,
+                                focusedTextColor = colors.inkPrimary,
+                                unfocusedTextColor = colors.inkPrimary,
+                            ),
+                        )
+                        OutlinedTextField(
+                            value = inlineName,
+                            onValueChange = { inlineName = it },
+                            label = { Text("Specialist Name") },
+                            placeholder = { Text("e.g. Data Analyst") },
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.royalGold,
+                                unfocusedBorderColor = colors.hairline,
+                                focusedTextColor = colors.inkPrimary,
+                                unfocusedTextColor = colors.inkPrimary,
+                            ),
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = useWhen,
+                    onValueChange = { useWhen = it },
+                    label = { Text("Instructions: When to use this sub-agent?") },
+                    placeholder = { Text("e.g. Delegate deep numerical analysis and complex formula calculation here...") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.royalGold,
+                        unfocusedBorderColor = colors.hairline,
+                        focusedTextColor = colors.inkPrimary,
+                        unfocusedTextColor = colors.inkPrimary,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (mode == 0 && selectedSavedAgent != null) {
+                        val sa = selectedSavedAgent!!
+                        onAdd(
+                            SubAgentItem(
+                                agentId = sa.id,
+                                name = sa.name,
+                                iconEmoji = sa.iconEmoji,
+                                useWhen = useWhen.trim(),
+                            )
+                        )
+                    } else if (mode == 1 && inlineName.isNotBlank()) {
+                        onAdd(
+                            SubAgentItem(
+                                name = inlineName.trim(),
+                                iconEmoji = inlineEmoji.ifBlank { "🤖" },
+                                useWhen = useWhen.trim(),
+                            )
+                        )
+                    }
+                },
+                enabled = (mode == 0 && selectedSavedAgent != null) || (mode == 1 && inlineName.isNotBlank()),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
+                shape = KaivoShapes.chip,
+            ) {
+                Text("Add Sub-agent", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

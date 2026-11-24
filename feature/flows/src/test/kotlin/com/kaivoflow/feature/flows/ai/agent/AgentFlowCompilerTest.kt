@@ -57,11 +57,11 @@ class AgentFlowCompilerTest {
     }
 
     @Test fun `tools without an implementation are not offered and are reported`() {
-        val c = compile(agent(AgentTool(type = "web_search", name = "Web"), AgentTool(type = "device", name = "Notify"), AgentTool(type = "code", name = "Run", isEnabled = false)))
+        val c = compile(agent(AgentTool(type = "unknown_type", name = "Mystery"), AgentTool(type = "device", name = "Notify"), AgentTool(type = "code", name = "Run", isEnabled = false)))
         assertEquals(1, (c.flow.steps.single().params["tools"] as List<*>).size)
         assertEquals(1, c.unavailableTools.size)
-        assertTrue(c.unavailableTools.single().contains("Web"))
-        assertNull(compile(agent(AgentTool(type = "web_search", name = "Web"))).flow.steps.single().params["tools"])
+        assertTrue(c.unavailableTools.single().contains("Mystery"))
+        assertNull(compile(agent(AgentTool(type = "unknown_type", name = "Mystery"))).flow.steps.single().params["tools"])
     }
 
     @Test fun `two tools with the same name get distinct provider-safe names`() {

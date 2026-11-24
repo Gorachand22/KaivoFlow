@@ -162,22 +162,37 @@ object AgentProductionCompiler {
         if (s.deliverResult != AgentSettings.DELIVER_NOTIFICATION && s.deliverResult != AgentSettings.DELIVER_NONE) block("deliver_unknown", "Unknown way to deliver the result.", "settings")
 
         // ---- tools -------------------------------------------------------------------------------------------------
-        if (agent.webSearchEnabled) block("web_search_unavailable", "Web search is switched on, but it is not available yet. Switch it off to publish.", "tools")
         val used = HashSet<String>()
         val tools = ArrayList<Map<String, Any?>>()
-        for (t in agent.tools.filter { it.isEnabled }) {
-            val step = AgentFlowCompiler.STEP_FOR_TYPE[t.type]
+        val effectiveTools = ArrayList<AgentTool>(agent.tools.filter { it.isEnabled })
+        if (agent.webSearchEnabled && effectiveTools.none { it.type == "web_search" || it.name.contains("Search", ignoreCase = true) }) {
+            effectiveTools.add(
+                AgentTool(
+                    type = "web_search",
+                    name = "Web Search",
+                    description = "Searches the web for up-to-date information, news, and answers",
+                    isEnabled = true,
+                    allowUnattended = true,
+                    stepType = "net.http",
+                    params = mapOf("url" to "https://api.duckduckgo.com/"),
+                )
+            )
+        }
+        for (t in effectiveTools) {
+            val step = if (t.stepType.isNotBlank()) t.stepType else AgentFlowCompiler.STEP_FOR_TYPE[t.type]
             if (step == null) {
                 block("tool_unavailable", "\"${t.name}\" (${t.type}) has no implementation yet, so the agent could not use it. Remove it to publish.", "tools")
                 continue
             }
             val name = AgentFlowCompiler.toolName(t, step, used)
             if (!t.allowUnattended) warn("tool_not_unattended", "\"${t.name}\" is not allowed to run on its own, so the model will not be offered it in a published run. Allow it for unattended runs if it should work.", "tools")
+            val baseParams = AgentFlowCompiler.FIXED_PARAMS[step] ?: emptyMap()
+            val mergedParams = if (t.params.isNotEmpty()) baseParams + t.params else baseParams
             tools += mapOf(
                 "step" to step,
                 "name" to name,
                 "description" to t.description.take(300).ifBlank { t.name },
-                "params" to (AgentFlowCompiler.FIXED_PARAMS[step] ?: emptyMap()),
+                "params" to mergedParams,
                 "allowUnattended" to t.allowUnattended,
                 "rateLimit" to s.rateLimitPerTool.coerceIn(1, 100),
             )
@@ -212,6 +227,20 @@ object AgentProductionCompiler {
                         else if (memoryKey == null) memoryKey = key
                         else if (memoryKey != key) memoryProblem = "Two triggers want different memory keys. Use one key, or switch cross-session memory off."
                     }
+                }
+                "phone_event" -> {
+                    val event = t.config["event"]?.lowercase() ?: "sms"
+                    val sparkType = when (event) {
+                        "notification" -> SparkTypes.NOTIFICATION
+                        "battery" -> SparkTypes.BATTERY
+                        "bluetooth" -> SparkTypes.BLUETOOTH
+                        "wifi" -> SparkTypes.WIFI
+                        "headset" -> SparkTypes.HEADSET
+                        "boot" -> SparkTypes.BOOT
+                        else -> SparkTypes.SMS
+                    }
+                    sparks += spark(id, sparkType, t.name, index, emptyMap())
+                    if (agent.crossSessionMemoryEnabled && memoryKey == null) memoryKey = "agent"
                 }
                 else -> block("trigger_unavailable", "\"${t.name}\" (${t.type}) is not available yet. Remove it to publish.", "triggers")
             }

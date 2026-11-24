@@ -40,8 +40,29 @@ object AgentJsonCodec {
                 mapOf("id" to it.id, "type" to it.type, "name" to it.name, "description" to it.description, "isEnabled" to it.isEnabled, "config" to it.config)
             },
             "tools" to a.tools.map {
-                mapOf("id" to it.id, "type" to it.type, "name" to it.name, "description" to it.description, "isEnabled" to it.isEnabled, "allowUnattended" to it.allowUnattended)
+                mapOf(
+                    "id" to it.id, "type" to it.type, "name" to it.name, "description" to it.description,
+                    "isEnabled" to it.isEnabled, "allowUnattended" to it.allowUnattended,
+                    "stepType" to it.stepType, "params" to it.params,
+                )
             },
+            "subAgents" to mapOf(
+                "maxChildren" to a.subAgents.maxChildren,
+                "customModelRoutingEnabled" to a.subAgents.customModelRoutingEnabled,
+                "lowDifficultyModel" to a.subAgents.lowDifficultyModel,
+                "mediumDifficultyModel" to a.subAgents.mediumDifficultyModel,
+                "highDifficultyModel" to a.subAgents.highDifficultyModel,
+                "agents" to a.subAgents.agents.map {
+                    mapOf(
+                        "id" to it.id,
+                        "agentId" to it.agentId,
+                        "name" to it.name,
+                        "iconEmoji" to it.iconEmoji,
+                        "useWhen" to it.useWhen,
+                        "isEnabled" to it.isEnabled,
+                    )
+                },
+            ),
             "knowledge" to a.knowledge.map { mapOf("id" to it.id, "title" to it.title, "content" to it.content, "updatedAt" to it.updatedAt) },
             "settings" to mapOf(
                 "maxIterations" to a.settings.maxIterations,
@@ -95,7 +116,33 @@ object AgentJsonCodec {
                 AgentTrigger(idOf(t), str(t, "type", "manual"), str(t, "name", "Trigger"), str(t, "description", ""), cfg, bool(t, "isEnabled", true))
             },
             tools = rows("tools").map {
-                AgentTool(idOf(it), str(it, "type", "web_search"), str(it, "name", "Tool"), str(it, "description", ""), bool(it, "isEnabled", true), bool(it, "allowUnattended", false))
+                val p = (it["params"] as? Map<*, *>).orEmpty().entries.associate { (k, v) -> k.toString() to (v?.toString() ?: "") }
+                AgentTool(
+                    idOf(it), str(it, "type", "web_search"), str(it, "name", "Tool"), str(it, "description", ""),
+                    bool(it, "isEnabled", true), bool(it, "allowUnattended", false),
+                    str(it, "stepType", ""), p,
+                )
+            },
+            subAgents = run {
+                val sm = (root["subAgents"] as? Map<*, *>) ?: emptyMap<String, Any?>()
+                val list = (sm["agents"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().map {
+                    SubAgentItem(
+                        id = idOf(it),
+                        agentId = str(it, "agentId", ""),
+                        name = str(it, "name", "Sub-Agent"),
+                        iconEmoji = str(it, "iconEmoji", "🤖"),
+                        useWhen = str(it, "useWhen", ""),
+                        isEnabled = bool(it, "isEnabled", true),
+                    )
+                }
+                SubAgentsConfig(
+                    maxChildren = int(sm, "maxChildren", 10),
+                    customModelRoutingEnabled = bool(sm, "customModelRoutingEnabled", false),
+                    lowDifficultyModel = str(sm, "lowDifficultyModel", ""),
+                    mediumDifficultyModel = str(sm, "mediumDifficultyModel", ""),
+                    highDifficultyModel = str(sm, "highDifficultyModel", ""),
+                    agents = list,
+                )
             },
             knowledge = rows("knowledge").map { AgentKnowledgeItem(idOf(it), str(it, "title", "Untitled Document"), str(it, "content", ""), long(it, "updatedAt", now)) },
             webSearchEnabled = bool(root, "webSearchEnabled", false),

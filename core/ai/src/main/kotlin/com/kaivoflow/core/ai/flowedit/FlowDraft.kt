@@ -14,15 +14,23 @@ data class DraftEdit(val tool: String, val description: String, val ok: Boolean)
  * repository, so there is no way for it to save. The host decides what happens to [flow] after the turn.
  * [original] is the Flow the draft started from (null for a new Flow), kept to tell what really changed.
  */
-class FlowDraft(val original: Flow?, private val start: Flow, private val newId: () -> String, private val clock: () -> Long) {
+class FlowDraft(original: Flow?, private val start: Flow, private val newId: () -> String, private val clock: () -> Long) {
+    var original: Flow? = original
+        private set
     var flow: Flow = start
         private set
     private val _edits = ArrayList<DraftEdit>()
     val edits: List<DraftEdit> get() = _edits
 
-    val changed: Boolean get() = flow.steps != start.steps || flow.streams != start.streams || flow.name != start.name
+    val changed: Boolean get() = flow.steps != (original?.steps ?: start.steps) || flow.streams != (original?.streams ?: start.streams) || flow.name != (original?.name ?: start.name)
 
     private fun record(tool: String, text: String, ok: Boolean = true) { _edits += DraftEdit(tool, text, ok) }
+
+    fun loadBase(baseFlow: Flow) {
+        original = baseFlow
+        flow = baseFlow
+        record("load_flow_for_editing", "Loaded existing Flow \"${baseFlow.name}\" (id=${baseFlow.id}) for editing")
+    }
 
     /** A Step by id, or by name when the name is unique. */
     fun find(ref: String): StepNode? {

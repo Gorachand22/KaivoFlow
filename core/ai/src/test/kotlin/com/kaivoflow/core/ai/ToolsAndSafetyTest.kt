@@ -54,6 +54,7 @@ class ToolsAndSafetyTest {
 
     @Test fun `offerable steps exclude triggers, flow control, ai, hidden and sub steps`() {
         assertTrue(StepTools.isOfferable(smsSpec))
+        assertTrue(StepTools.isOfferable(spec("flow.subflow")))
         assertFalse(StepTools.isOfferable(spec("spark.manual", kind = NodeKind.Trigger)))
         assertFalse(StepTools.isOfferable(spec("flow.wait"))); assertFalse(StepTools.isOfferable(spec("ai.agent")))
         assertFalse(StepTools.isOfferable(spec("transform.csv", lifecycle = Lifecycle.Hidden)))
@@ -63,6 +64,7 @@ class ToolsAndSafetyTest {
     @Test fun `risk classes use the real catalog ids and fail safe`() {
         assertEquals(ToolRisk.Read, StepTools.riskOf("data.filter"))
         assertEquals(ToolRisk.Read, StepTools.riskOf("device.battery_status"))
+        assertEquals(ToolRisk.ExternalEffect, StepTools.riskOf("flow.subflow"))
         assertEquals(ToolRisk.ExternalEffect, StepTools.riskOf("device.sms"))
         assertEquals(ToolRisk.ExternalEffect, StepTools.riskOf("app.telegram"))
         assertEquals(ToolRisk.ExternalEffect, StepTools.riskOf("code.javascript"))
