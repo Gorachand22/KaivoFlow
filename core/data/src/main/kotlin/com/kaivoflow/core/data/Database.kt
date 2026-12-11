@@ -9,6 +9,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow as FlowStream
 
@@ -68,7 +69,7 @@ data class WorkflowVariableEntity(
     val updatedAt: Long,
 )
 
-@Entity(tableName = "runs", indices = [Index("flowId"), Index("startedAt")])
+@Entity(tableName = "runs", indices = [Index("flowId", "startedAt"), Index("startedAt")])
 data class RunEntity(
     @PrimaryKey val id: String,
     val flowId: String,
@@ -112,6 +113,34 @@ interface FlowDao {
     @Query("DELETE FROM flows WHERE id = :id")
     suspend fun delete(id: String)
 
+    // ---- everything a Flow owns: deleting a Flow used to leave all of this behind ----
+    @Query("DELETE FROM runs WHERE flowId = :id") suspend fun deleteRunsOf(id: String)
+    @Query("DELETE FROM step_executions WHERE flowId = :id") suspend fun deleteStepDataOf(id: String)
+    @Query("DELETE FROM step_pins WHERE flowId = :id") suspend fun deletePinsOf(id: String)
+    @Query("DELETE FROM flow_versions WHERE flowId = :id") suspend fun deleteVersionsOf(id: String)
+    @Query("DELETE FROM flow_lifecycle_log WHERE flowId = :id") suspend fun deleteLifecycleLogOf(id: String)
+    @Query("DELETE FROM trigger_registration WHERE flowId = :id") suspend fun deleteRegistrationsOf(id: String)
+    @Query("DELETE FROM spark_inbox WHERE flowId = :id") suspend fun deleteInboxOf(id: String)
+    @Query("DELETE FROM schedule_state WHERE flowId = :id") suspend fun deleteSchedulesOf(id: String)
+    @Query("DELETE FROM expected_run WHERE flowId = :id") suspend fun deleteExpectedRunsOf(id: String)
+    @Query("DELETE FROM expected_run_daily WHERE flowId = :id") suspend fun deleteExpectedDailyOf(id: String)
+
+    /** Deletes a Flow and every row it owns in one transaction, so nothing is left half-deleted or orphaned. */
+    @Transaction
+    suspend fun deleteCascade(id: String) {
+        deleteStepDataOf(id) // step_port_data follows through its foreign key
+        deletePinsOf(id)
+        deleteRunsOf(id)
+        deleteVersionsOf(id)
+        deleteLifecycleLogOf(id)
+        deleteRegistrationsOf(id)
+        deleteInboxOf(id)
+        deleteSchedulesOf(id)
+        deleteExpectedRunsOf(id)
+        deleteExpectedDailyOf(id)
+        delete(id)
+    }
+
     @Query("UPDATE flows SET lastRunStatus = :status, lastRunAt = :at WHERE id = :id")
     suspend fun updateLastRun(id: String, status: String, at: Long)
 
@@ -135,6 +164,20 @@ interface WorkflowGroupDao {
 
     @Query("DELETE FROM workflow_groups WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("UPDATE flows SET groupId = NULL WHERE groupId = :id")
+    suspend fun ungroupFlows(id: String)
+
+    @Query("DELETE FROM workflow_variables WHERE groupId = :id")
+    suspend fun deleteGroupVariables(id: String)
+
+    /** A deleted group leaves no Flow pointing at it and no variables only it could use. */
+    @Transaction
+    suspend fun deleteCascade(id: String) {
+        ungroupFlows(id)
+        deleteGroupVariables(id)
+        delete(id)
+    }
 }
 
 @Dao
@@ -282,8 +325,9 @@ interface DataTableDao {
         AiUsageEntity::class,
         AiUsageRollupEntity::class,
         AiEventEntity::class,
+        KnowledgeChunkEntity::class,
     ],
-    version = 7,
+    version = 9,
     exportSchema = true,
 )
 abstract class KaivoDatabase : RoomDatabase() {
@@ -304,6 +348,7 @@ abstract class KaivoDatabase : RoomDatabase() {
     abstract fun agentMemoryDao(): AgentMemoryDao
     abstract fun aiUsageDao(): AiUsageDao
     abstract fun aiEventDao(): AiEventDao
+    abstract fun knowledgeDao(): KnowledgeDao
 
     companion object {
         const val NAME = "kaivoflow.db"

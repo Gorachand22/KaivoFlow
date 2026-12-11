@@ -39,8 +39,6 @@ data class ValidationReport(val issues: List<ValidationIssue>) {
     val warnings: List<ValidationIssue> get() = issues.filter { it.severity == IssueSeverity.Warning }
     val isValid: Boolean get() = blocking.isEmpty()
 
-    fun forStep(stepId: String): List<ValidationIssue> = issues.filter { it.stepId == stepId }
-
     companion object {
         val Empty = ValidationReport(emptyList())
     }

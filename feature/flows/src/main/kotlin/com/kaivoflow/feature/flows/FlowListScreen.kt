@@ -1,5 +1,8 @@
 package com.kaivoflow.feature.flows
 
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
 import com.kaivoflow.core.engine.HttpGateway
 import com.kaivoflow.core.engine.LifecycleState
 import com.kaivoflow.feature.flows.ai.AiProvider
@@ -400,6 +403,19 @@ class FlowListViewModel @Inject constructor(
         }
     }
 
+    /** Saves a changed key or value over the same variable (same id), so every Flow that reads it sees the new value. */
+    fun updateVariable(variable: WorkflowVariable, key: String, value: String) {
+        viewModelScope.launch {
+            variableRepository.save(variable.copy(key = key.trim(), value = value))
+            _editingVariable.value = null
+        }
+    }
+
+    private val _editingVariable = MutableStateFlow<WorkflowVariable?>(null)
+    val editingVariable: StateFlow<WorkflowVariable?> = _editingVariable.asStateFlow()
+    fun startEditVariable(variable: WorkflowVariable) { _editingVariable.value = variable }
+    fun stopEditVariable() { _editingVariable.value = null }
+
     fun deleteVariable(variableId: String) {
         viewModelScope.launch {
             variableRepository.delete(variableId)
@@ -570,17 +586,7 @@ data class FlowListUiState(
     val flows: List<FlowSummary> = emptyList(),
     val recentRuns: List<RunRecord> = emptyList(),
     val lastRunByFlow: Map<String, RunRecord> = emptyMap(),
-) {
-    val totalExecutions: Int get() = recentRuns.size
-    val failedExecutions: Int get() = recentRuns.count { it.status == RunStatus.Failed }
-    val failureRate: Int get() = if (recentRuns.isEmpty()) 0 else (failedExecutions * 100) / recentRuns.size
-    val avgRunTimeFormatted: String get() {
-        if (recentRuns.isEmpty()) return "0s"
-        val totalMs = recentRuns.sumOf { ((it.finishedAt ?: it.startedAt) - it.startedAt).coerceAtLeast(0L) }
-        val avgMs = totalMs / recentRuns.size
-        return if (avgMs < 1000) "${avgMs}ms" else "${avgMs / 1000}s"
-    }
-}
+)
 
 @Composable
 fun FlowListScreen(
@@ -590,6 +596,10 @@ fun FlowListScreen(
     onOpenPrompt: (String) -> Unit = {},
     onOpenAiAssistant: (String?) -> Unit = {},
     onOpenAgentBuilder: (String?) -> Unit = {},
+    /** Opens the monitor dashboard of one Flow ("flow") or agent ("agent"). */
+    onOpenMonitor: (kind: String, id: String) -> Unit = { _, _ -> },
+    /** Back to the KaivoFlow hub (FlowForge is one of its platforms). Null shows the brand header instead. */
+    onBack: (() -> Unit)? = null,
     viewModel: FlowListViewModel = hiltViewModel(),
 ) {
     var publishFlowId by remember { mutableStateOf<String?>(null) }
@@ -670,111 +680,77 @@ fun FlowListScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            HomeAmbientBackground()
             Column(Modifier.fillMaxSize()) {
-                // Top Header Row
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Overview", style = androidx.compose.material3.MaterialTheme.typography.displayLarge, color = colors.inkPrimary)
-                        Text(
-                            "All the workflows, credentials, variables and data tables in your workspace",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconPill("settings", "Settings", onOpenSettings)
-                }
-
-                // Top Metrics Bar (Sovereign stats: Prod executions, Failed, Failure rate, Run time)
-                DashboardMetricsOverview(
-                    totalExecutions = state.totalExecutions,
-                    failedExecutions = state.failedExecutions,
-                    failureRate = state.failureRate,
-                    runTimeFormatted = state.avgRunTimeFormatted,
+                val liveCount = state.flows.count { it.lifecycle == LifecycleState.Published } +
+                    agentLiveStates.values.count { it is com.kaivoflow.feature.flows.ai.agent.AgentLiveState.Live }
+                if (onBack != null) ForgeHeader(
+                    flowCount = state.flows.size,
+                    agentCount = agents.size,
+                    liveCount = liveCount,
+                    onBack = onBack,
+                    onOpenSettings = onOpenSettings,
+                ) else HomeHeader(
+                    flowCount = state.flows.size,
+                    agentCount = agents.size,
+                    liveCount = liveCount,
+                    onOpenSettings = onOpenSettings,
                 )
 
                 Spacer(Modifier.height(8.dp))
 
-                // Navigation Tabs
+                // Section tabs; the selected one is always scrolled into view
+                val tabsState = androidx.compose.foundation.lazy.rememberLazyListState()
+                LaunchedEffect(currentTab) { tabsState.animateScrollToItem((currentTab.ordinal - 1).coerceAtLeast(0)) }
                 LazyRow(
-                    Modifier
+                    state = tabsState,
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                        .homeEntrance(220),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
-                        DashboardTabPill(
-                            label = "Workflows (${state.flows.size})",
-                            isSelected = currentTab == DashboardTab.Flows,
-                            onClick = { viewModel.setTab(DashboardTab.Flows) },
-                        )
-                    }
-                    item {
-                        DashboardTabPill(
-                            label = "Agents (${agents.size})",
-                            isSelected = currentTab == DashboardTab.Agents,
-                            onClick = { viewModel.setTab(DashboardTab.Agents) },
-                        )
-                    }
-                    item {
-                        DashboardTabPill(
-                            label = "Credentials (${credentials.size})",
-                            isSelected = currentTab == DashboardTab.Credentials,
-                            onClick = { viewModel.setTab(DashboardTab.Credentials) },
-                        )
-                    }
-                    item {
-                        DashboardTabPill(
-                            label = "Variables (${allVariables.size})",
-                            isSelected = currentTab == DashboardTab.Variables,
-                            onClick = { viewModel.setTab(DashboardTab.Variables) },
-                        )
-                    }
-                    item {
-                        DashboardTabPill(
-                            label = "Data tables (${dataTables.size})",
-                            isSelected = currentTab == DashboardTab.DataTables,
-                            onClick = { viewModel.setTab(DashboardTab.DataTables) },
-                        )
-                    }
+                    item { HomeTabPill("Workflows", state.flows.size, currentTab == DashboardTab.Flows) { viewModel.setTab(DashboardTab.Flows) } }
+                    item { HomeTabPill("Agents", agents.size, currentTab == DashboardTab.Agents) { viewModel.setTab(DashboardTab.Agents) } }
+                    item { HomeTabPill("Credentials", credentials.size, currentTab == DashboardTab.Credentials) { viewModel.setTab(DashboardTab.Credentials) } }
+                    item { HomeTabPill("Variables", allVariables.size, currentTab == DashboardTab.Variables) { viewModel.setTab(DashboardTab.Variables) } }
+                    item { HomeTabPill("Data tables", dataTables.size, currentTab == DashboardTab.DataTables) { viewModel.setTab(DashboardTab.DataTables) } }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
 
-                when (currentTab) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = currentTab,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = {
+                        val forward = targetState.ordinal > initialState.ordinal
+                        (androidx.compose.animation.fadeIn(tween(260, delayMillis = 60)) +
+                            androidx.compose.animation.slideInHorizontally(tween(320)) { w -> if (forward) w / 8 else -w / 8 }) togetherWith
+                            androidx.compose.animation.fadeOut(tween(160))
+                    },
+                    label = "section",
+                ) { tab ->
+                Column(Modifier.fillMaxSize()) {
+                when (tab) {
                     DashboardTab.Flows -> {
-                        // Transfer & Templates Action Buttons
-                        Row(
+                        // Quick actions in a 2×2 grid: Ask AI leads, then Agents, New workflow and Import
+                        Column(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = KaivoTheme.spacing.md, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .homeEntrance(300)
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            HomeActionButton(
-                                text = "Import",
-                                icon = "download",
-                                onClick = onImport,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HomeActionButton(
-                                text = "Ask AI",
-                                icon = "sparkles",
-                                onClick = { onOpenAiAssistant(null) },
-                                modifier = Modifier.weight(1.05f),
-                            )
-                            HomeActionButton(
-                                text = "Build Agents",
-                                icon = "flash",
-                                onClick = { onOpenAgentBuilder(null) },
-                                modifier = Modifier.weight(1.2f),
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HomeQuickAction("Ask AI", "Build with AI", "sparkles", primary = true, onClick = { onOpenAiAssistant(null) }, modifier = Modifier.weight(1f))
+                                HomeQuickAction("Agents", "AI team", "agent", primary = false, onClick = { onOpenAgentBuilder(null) }, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                // New workflow stays visible even with a long list (the list's own button scrolls away).
+                                HomeQuickAction("New workflow", "Blank canvas", "add", primary = false, onClick = { viewModel.createFlow(onOpenFlow) }, modifier = Modifier.weight(1f))
+                                HomeQuickAction("Import", "From a file", "download", primary = false, onClick = onImport, modifier = Modifier.weight(1f))
+                            }
                         }
 
                         // Main Flow List or Empty State
@@ -806,6 +782,7 @@ fun FlowListScreen(
                                         onResume = { viewModel.resume(flow.id) },
                                         onRetry = { viewModel.retryNow(flow.id) },
                                         onUnpublish = { viewModel.unpublish(flow.id) },
+                                        onMonitor = { onOpenMonitor("flow", flow.id) },
                                     )
                                     }
                                 }
@@ -835,7 +812,7 @@ fun FlowListScreen(
                             onSearchChange = viewModel::setAgentSearchQuery,
                             onCreateAgent = { onOpenAgentBuilder(null) },
                             onOpenAgent = { agentId -> onOpenAgentBuilder(agentId) },
-                            onViewHistory = viewModel::inspectAgentHistory,
+                            onViewHistory = { agent -> onOpenMonitor("agent", agent.id) },
                             onDeleteAgent = viewModel::deleteAgent,
                             onDuplicateAgent = viewModel::duplicateAgent,
                             onTogglePublish = viewModel::togglePublishAgent,
@@ -868,6 +845,7 @@ fun FlowListScreen(
                             onSearchChange = viewModel::setVariableSearchQuery,
                             onCreateVariable = viewModel::openCreateVariableDialog,
                             onDeleteVariable = viewModel::deleteVariable,
+                            onEditVariable = viewModel::startEditVariable,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -883,6 +861,8 @@ fun FlowListScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+                }
                 }
             }
 
@@ -940,6 +920,16 @@ fun FlowListScreen(
                 CreateWorkflowGroupDialog(
                     onDismiss = viewModel::closeCreateGroupDialog,
                     onCreate = viewModel::createGroup,
+                )
+            }
+
+            val editingVariable by viewModel.editingVariable.collectAsStateWithLifecycle()
+            editingVariable?.let { variable ->
+                CreateVariableDialog(
+                    existing = allVariables,
+                    editing = variable,
+                    onSave = { key, value -> viewModel.updateVariable(variable, key, value) },
+                    onDismiss = viewModel::stopEditVariable,
                 )
             }
 
@@ -1305,94 +1295,13 @@ fun VariablesUsageBadge(
 }
 
 @Composable
-private fun DashboardMetricsOverview(
-    totalExecutions: Int,
-    failedExecutions: Int,
-    failureRate: Int,
-    runTimeFormatted: String,
-) {
-    val colors = KaivoTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MetricItem(title = "Executions", value = "$totalExecutions", modifier = Modifier.weight(1f))
-        MetricItem(title = "Failed", value = "$failedExecutions", isError = failedExecutions > 0, modifier = Modifier.weight(1f))
-        MetricItem(title = "Failure rate", value = "$failureRate%", modifier = Modifier.weight(1f))
-        MetricItem(title = "Run time", value = runTimeFormatted, modifier = Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun MetricItem(
-    title: String,
-    value: String,
-    isError: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val colors = KaivoTheme.colors
-    Box(
-        modifier
-            .clip(KaivoShapes.chip)
-            .background(colors.surfaceElevated.copy(alpha = 0.4f))
-            .border(1.dp, colors.hairline, KaivoShapes.chip)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                title,
-                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                value,
-                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                color = if (isError) colors.statusError else colors.royalGold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DashboardTabPill(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = KaivoTheme.colors
-    Box(
-        modifier
-            .clip(KaivoShapes.chip)
-            .background(if (isSelected) colors.royalGold.copy(alpha = 0.15f) else colors.surfaceElevated.copy(alpha = 0.3f))
-            .border(1.dp, if (isSelected) colors.royalGold else colors.hairline, KaivoShapes.chip)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-            color = if (isSelected) colors.royalGold else colors.inkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun VariablesDashboardView(
     variables: List<WorkflowVariable>,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onCreateVariable: () -> Unit,
     onDeleteVariable: (String) -> Unit,
+    onEditVariable: (WorkflowVariable) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = KaivoTheme.colors
@@ -1487,18 +1396,12 @@ private fun VariablesDashboardView(
                 }
             }
         } else {
-            // Table Header
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("KEY", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.royalGold, modifier = Modifier.weight(1.4f))
-                Text("VALUE", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkMuted, modifier = Modifier.weight(1.4f))
-                Text("SYNTAX", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkMuted, modifier = Modifier.weight(2f))
-                Spacer(Modifier.width(36.dp))
-            }
+            Text(
+                "Tap a variable to change it. Use it anywhere as {{ \$vars.KEY }}.",
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
 
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -1509,6 +1412,7 @@ private fun VariablesDashboardView(
                     VariableRowItem(
                         variable = variable,
                         onDelete = { onDeleteVariable(variable.id) },
+                        onEdit = { onEditVariable(variable) },
                     )
                 }
             }
@@ -1520,15 +1424,12 @@ private fun VariablesDashboardView(
 private fun VariableRowItem(
     variable: WorkflowVariable,
     onDelete: () -> Unit,
+    onEdit: () -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     val valuePreview = remember(variable.value) {
         val shown = (if (ExprFieldCodec.isExpression(variable.value)) "fx " else "") + ExprFieldCodec.displayText(variable.value)
-        if (shown.length > 20) {
-            "${shown.take(10)}…${shown.takeLast(4)}"
-        } else {
-            shown
-        }
+        if (shown.length > 40) "${shown.take(28)}…${shown.takeLast(6)}" else shown
     }
 
     Box(
@@ -1537,14 +1438,16 @@ private fun VariableRowItem(
             .clip(KaivoShapes.stepCard)
             .background(colors.surfaceCard)
             .border(1.dp, colors.hairline, KaivoShapes.stepCard)
+            // Tap anywhere on the row to change it.
+            .clickable(onClick = onEdit)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Key column
-            Column(Modifier.weight(1.4f)) {
+            // Key on top, value under it, and the copyable syntax: nothing gets cut to a few letters.
+            Column(Modifier.weight(1f)) {
                 Text(
                     variable.key,
                     style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
@@ -1552,10 +1455,6 @@ private fun VariableRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            // Value column
-            Column(Modifier.weight(1.4f).padding(horizontal = 4.dp)) {
                 Text(
                     valuePreview,
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(
@@ -1565,13 +1464,13 @@ private fun VariableRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            // Syntax pill column
-            Box(Modifier.weight(2f).padding(horizontal = 4.dp)) {
+                Spacer(Modifier.height(6.dp))
                 VariablesUsageBadge(keyName = variable.key)
             }
 
+            IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                Icon(KaivoIcons.icon("edit"), contentDescription = "Edit variable", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+            }
             // Delete action
             IconButton(
                 onClick = onDelete,
@@ -1593,10 +1492,12 @@ private fun CreateVariableDialog(
     existing: List<WorkflowVariable>,
     onSave: (key: String, value: String) -> Unit,
     onDismiss: () -> Unit,
+    /** Set to change an existing variable; its key and value start filled in. */
+    editing: WorkflowVariable? = null,
 ) {
     val colors = KaivoTheme.colors
-    var key by remember { mutableStateOf("") }
-    var value by remember { mutableStateOf<ParamValue>(ParamValue.Fixed("")) }
+    var key by remember(editing?.id) { mutableStateOf(editing?.key.orEmpty()) }
+    var value by remember(editing?.id) { mutableStateOf(editing?.let { ExprFieldCodec.decode(it.value) } ?: ParamValue.Fixed("")) }
     val exprScope = remember(existing) { variableExprScope(existing) }
     var keyError by remember { mutableStateOf<String?>(null) }
 
@@ -1610,6 +1511,10 @@ private fun CreateVariableDialog(
             keyError = "Only letters, numbers, and underscores allowed"
             return
         }
+        if (existing.any { it.key.equals(trimmedKey, true) && it.id != editing?.id }) {
+            keyError = "A variable with this key already exists"
+            return
+        }
         onSave(trimmedKey, ExprFieldCodec.encode(value))
     }
 
@@ -1621,7 +1526,7 @@ private fun CreateVariableDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(KaivoIcons.icon("variable"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Create Variable", style = androidx.compose.material3.MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(if (editing != null) "Edit variable" else "New variable", style = androidx.compose.material3.MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             }
         },
         text = {
@@ -1675,7 +1580,7 @@ private fun CreateVariableDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = colors.canvasVoid),
                 shape = KaivoShapes.chip,
             ) {
-                Text("Create")
+                Text(if (editing != null) "Save" else "Create")
             }
         },
         dismissButton = {
@@ -1749,23 +1654,6 @@ private fun MoveFlowGroupDialog(
 }
 
 @Composable
-private fun IconPill(icon: String, description: String, onClick: () -> Unit) {
-    val colors = KaivoTheme.colors
-    Box(
-        Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(colors.surfaceCard)
-            .border(1.dp, colors.hairline, CircleShape)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(KaivoIcons.icon(icon), description, tint = colors.inkSecondary, modifier = Modifier.size(24.dp))
-    }
-}
-
-@Composable
 private fun FlowRowCard(
     flow: FlowSummary,
     groupName: String?,
@@ -1779,6 +1667,7 @@ private fun FlowRowCard(
     onResume: () -> Unit,
     onRetry: () -> Unit,
     onUnpublish: () -> Unit,
+    onMonitor: () -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     var showMenu by remember { mutableStateOf(false) }
@@ -1897,6 +1786,8 @@ private fun FlowRowCard(
                             item("Unpublish (Stop 24/7)", "pause", false, onUnpublish)
                         }
                     }
+
+                    item("Monitor", "monitor", false, onMonitor)
 
                     // 2. Pin / Unpin
                     DropdownMenuItem(
@@ -2036,7 +1927,7 @@ private fun EmptyFlows(isCreating: Boolean, onCreate: () -> Unit) {
                 .background(Brush.radialGradient(listOf(colors.velvetRose.copy(alpha = 0.35f), colors.royalGold.copy(alpha = 0.12f)))),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(KaivoIcons.icon("bolt"), null, tint = colors.royalGold, modifier = Modifier.size(34.dp))
+            Icon(KaivoIcons.icon("workflow"), null, tint = colors.royalGold, modifier = Modifier.size(34.dp))
         }
         Spacer(Modifier.height(20.dp))
         Text(
@@ -2101,43 +1992,6 @@ private fun LifecycleChip(flow: FlowSummary) {
     }
 }
 
-@Composable
-private fun HomeActionButton(
-    text: String,
-    icon: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = KaivoTheme.colors
-    Row(
-        modifier = modifier
-            .defaultMinSize(minHeight = 42.dp)
-            .clip(KaivoShapes.pill)
-            .background(colors.surfaceElevated.copy(alpha = 0.55f))
-            .border(1.dp, colors.hairline, KaivoShapes.pill)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = KaivoIcons.icon(icon),
-            contentDescription = null,
-            tint = colors.inkPrimary,
-            modifier = Modifier.size(15.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = text,
-            style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.5.sp,
-            ),
-            color = colors.inkPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
+
 
 

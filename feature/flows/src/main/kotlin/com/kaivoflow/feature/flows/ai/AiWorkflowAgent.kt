@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow as CoroutineFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,7 +85,24 @@ data class AiActivityStep(
     val subAgentRole: String? = null,
     /** Current state or summary of the subagent task. */
     val subAgentStatus: String? = null,
+    /** The delegated task's name: two workers of the same kind run in parallel under different task names. */
+    val subTaskName: String? = null,
+    /** The worker's own timeline (tool calls and short thoughts), shown in its popup; never part of the model context. */
+    val subLog: List<SubAgentLogEntry> = emptyList(),
 )
+
+/** One line of a worker's timeline. */
+data class SubAgentLogEntry(
+    val id: String,
+    val kind: Kind,
+    val label: String,
+    val running: Boolean = false,
+    val ok: Boolean = true,
+    val durationMs: Long? = null,
+    val detail: String? = null,
+) {
+    enum class Kind { Tool, Thought }
+}
 
 data class AiThoughtTrace(
     val durationSec: Int = 0,
@@ -146,6 +164,10 @@ class AiWorkflowAgent @Inject constructor(
     private val sessionRepository: AiSessionRepository? = null,
     private val variableRepository: WorkflowVariableRepository? = null,
     private val dataTableRepository: DataTableRepository? = null,
+    /** Lets Ask AI design, change and test the person's Agents (n8n's agent-builder skill). */
+    private val agentRepository: com.kaivoflow.feature.flows.ai.agent.AgentRepository? = null,
+    private val agentTestRunner: com.kaivoflow.feature.flows.ai.agent.AgentTestRunner? = null,
+    private val agentPublication: com.kaivoflow.feature.flows.ai.agent.AgentPublicationService? = null,
 ) {
     internal var clock: () -> Long = System::currentTimeMillis
     internal var tickMs: Long = 1_000L
@@ -227,15 +249,10 @@ class AiWorkflowAgent @Inject constructor(
             }
         }
         try {
-            val history = chatHistory.dropLast(1).takeLast(40)
-                .filter { it.sender == MessageSender.User || it.status == TurnStatus.Completed }
-                .map { msg ->
-                    if (msg.sender == MessageSender.User) {
-                        ChatMessage.user(msg.text)
-                    } else {
-                        ChatMessage.assistant(msg.text)
-                    }
-                }
+            // Earlier turns with a short record of the tool work behind each answer (see TurnDigest).
+            val history = TurnDigest.history(chatHistory.dropLast(1))
+            // The person's skills: built-ins they kept on, plus their own.
+            val skills = com.kaivoflow.core.ai.skills.SkillRegistry(preferences.skills)
             val turnLimits = AgentLimits(
                 maxIterations = 15,
                 maxToolCalls = 40,
@@ -263,10 +280,20 @@ class AiWorkflowAgent @Inject constructor(
                         variableRepository = variableRepository,
                         dataTableRepository = dataTableRepository,
                         catalog = catalog,
+                        skillRegistry = skills,
                         redactor = redactor,
-                    ).all
+                    ).all + agentRepository?.let { repo ->
+                        AssistantAgentTools(
+                            agents = repo,
+                            flows = flowRepository,
+                            tester = agentTestRunner,
+                            liveStates = agentPublication?.let { pub -> { pub.observe().first() } },
+                            redactor = redactor,
+                        ).all
+                    }.orEmpty()
                 },
-                userDirectives = preferences.directives,
+                userDirectives = preferences.effectiveDirectives,
+                skillRegistry = skills,
                 temperature = 0.2,
             )
             val latestRun = currentFlow?.id?.takeIf { it.isNotBlank() }?.let { fid ->

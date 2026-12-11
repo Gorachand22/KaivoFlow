@@ -60,7 +60,8 @@ class CodeNode : StepExecutor {
         val params = ctx.params()
         val raw = Values.asString(params["code"])
         if (raw.isBlank()) throw StepExecutionException(ctx.step.id, ctx.step.name, "the script is empty")
-        val perItem = Values.asString(params["mode"], "all") == "each"
+        // "each" is the stored value; "item"/"runOnceForEachItem" arrive from AI-built and imported Flows.
+        val perItem = Values.asString(params["mode"], "all").trim().lowercase() in PER_ITEM_MODES
 
         fun toItems(value: Any?, fallback: List<FlowData>): List<FlowData> = when (value) {
             null -> fallback
@@ -73,7 +74,7 @@ class CodeNode : StepExecutor {
             }
             is Map<*, *> -> listOf(FlowData(Values.asMap(value)))
             else -> listOf(FlowData(mapOf("value" to value)))
-        }
+        }.map(::unwrapEnvelope)
 
         try {
             val results: List<FlowData> = quickJs {
@@ -83,10 +84,12 @@ class CodeNode : StepExecutor {
                     ctx.input.mapIndexed { index, item ->
                         val scope = ctx.scope(index)
                         val itemJson = ParamJson.write(item.json)
-                        val wrapper = """
-                            var ${'$'}json = $itemJson;
-                            var ${'$'}item = $itemJson;
+                        val wrapper = PRELUDE + """
+                            var ${'$'}json = __kaivoItem($itemJson);
+                            var ${'$'}item = ${'$'}json;
                             var ${'$'}index = $index;
+                            var ${'$'}items = [${'$'}json];
+                            var ${'$'}input = __kaivoInput(${'$'}items, ${'$'}json);
                             var ${'$'}vars = $varsJson;
                             JSON.stringify((function() {
                                 $raw
@@ -100,8 +103,10 @@ class CodeNode : StepExecutor {
                     }
                 } else {
                     val allItemsJson = ParamJson.write(ctx.input.map { it.json })
-                    val wrapper = """
-                        var ${'$'}items = $allItemsJson;
+                    val wrapper = PRELUDE + """
+                        var ${'$'}items = $allItemsJson.map(__kaivoItem);
+                        var ${'$'}json = ${'$'}items.length ? ${'$'}items[0] : __kaivoItem({});
+                        var ${'$'}input = __kaivoInput(${'$'}items, ${'$'}json);
                         var ${'$'}vars = $varsJson;
                         JSON.stringify((function() {
                             $raw
@@ -117,6 +122,39 @@ class CodeNode : StepExecutor {
             return ctx.output(results)
         } catch (e: Exception) {
             throw StepExecutionException(ctx.step.id, ctx.step.name, e.message ?: "JavaScript execution error")
+        }
+    }
+
+    private companion object {
+        val PER_ITEM_MODES = setOf("each", "item", "per_item", "runonceforeachitem")
+
+        /**
+         * n8n-compatible shape, so scripts written either way run:
+         *  • `item.amount` (KaivoFlow) and `item.json.amount` (n8n) both work. `.json` is a
+         *    non-enumerable self-reference, so `{ ...item }` and JSON.stringify never see it.
+         *  • `${'$'}input.all()`, `${'$'}input.first()`, `${'$'}input.last()`, `${'$'}input.item`.
+         */
+        val PRELUDE = """
+            function __kaivoItem(o) {
+                if (o === null || typeof o !== 'object' || Array.isArray(o)) o = { value: o };
+                Object.defineProperty(o, 'json', { value: o, enumerable: false, writable: true, configurable: true });
+                return o;
+            }
+            function __kaivoInput(items, current) {
+                return {
+                    all: function() { return items; },
+                    first: function() { return items[0]; },
+                    last: function() { return items[items.length - 1]; },
+                    item: current
+                };
+            }
+        """.trimIndent() + "\n"
+
+        /** A returned `{ json: {...} }` (n8n style, optionally with binary/pairedItem) becomes its fields. */
+        fun unwrapEnvelope(item: FlowData): FlowData {
+            val inner = item.json["json"]
+            val onlyEnvelopeKeys = item.json.keys.all { it in setOf("json", "binary", "pairedItem") }
+            return if (inner is Map<*, *> && onlyEnvelopeKeys) FlowData(Values.asMap(inner)) else item
         }
     }
 }

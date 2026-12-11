@@ -56,11 +56,17 @@ object ParamModes {
 
 /** What a stored container value looks like to the widgets. Children use the nested codec (`{"kx": ...}` for expressions). */
 object ParamTree {
+    /** Older Flows (and the assistant) may store a group or a list as JSON text; the form reads that too. */
+    private fun structured(v: ParamValue?): Any? = when (val raw = (v as? ParamValue.Fixed)?.value) {
+        is String -> (com.kaivoflow.core.model.ParamJson.parse(raw) as? com.kaivoflow.core.model.ParamJson.Parsed.Ok)?.value
+        else -> raw
+    }
+
     fun asMap(v: ParamValue?): Map<String, Any?> =
-        ((v as? ParamValue.Fixed)?.value as? Map<*, *>)?.entries?.associateTo(LinkedHashMap()) { it.key.toString() to it.value } ?: emptyMap()
+        (structured(v) as? Map<*, *>)?.entries?.associateTo(LinkedHashMap()) { it.key.toString() to it.value } ?: emptyMap()
 
     fun asRows(v: ParamValue?): List<Map<String, Any?>> =
-        ((v as? ParamValue.Fixed)?.value as? List<*>)?.map { row ->
+        (structured(v) as? List<*>)?.map { row ->
             (row as? Map<*, *>)?.entries?.associateTo(LinkedHashMap()) { it.key.toString() to it.value } ?: emptyMap()
         } ?: emptyList()
 

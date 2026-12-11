@@ -68,7 +68,7 @@ class AssistantFlowEditTest {
         assertTrue(ids.size > 30)
         val real = registry.specs.map { it.id }.toSet()
         assertTrue("not in catalog: ${ids - real}", real.containsAll(ids))
-        listOf("code.script", "data.aggregate", "app.sheets", "transform.aggregate").forEach { assertFalse(it, ids.contains(it)) }
+        listOf("code.script", "data.pivot_table", "app.sheets", "transform.aggregate").forEach { assertFalse(it, ids.contains(it)) }
         assertTrue(ids.contains("code.javascript") && ids.contains("app.google_sheets"))
     }
 
@@ -117,10 +117,10 @@ class AssistantFlowEditTest {
     // ---- parser and validator
 
     @Test fun `a wrong id is rejected with a readable message and a suggestion, an old alias is repaired`() {
-        val bad = """{"name":"x","steps":[{"id":"1","type":"spark.manual","name":"S"},{"id":"2","type":"data.aggregate","name":"Agg"}],"streams":[{"fromStepId":"1","toStepId":"2"}]}"""
+        val bad = """{"name":"x","steps":[{"id":"1","type":"spark.manual","name":"S"},{"id":"2","type":"data.pivot_table","name":"Agg"}],"streams":[{"fromStepId":"1","toStepId":"2"}]}"""
         val c1 = FlowProposalParser.parse("```kaivoflow\n$bad\n```", null, catalog, newId, 5)!!
         assertFalse(c1.isUsable); assertNull(c1.flow)
-        assertTrue(c1.errors.toString(), c1.errors.single().contains("data.aggregate") && c1.errors.single().contains("does not exist"))
+        assertTrue(c1.errors.toString(), c1.errors.single().contains("data.pivot_table") && c1.errors.single().contains("does not exist"))
         val old = """{"name":"x","steps":[{"id":"1","type":"trigger.manual","name":"S"},{"id":"2","type":"transform.code","name":"C","params":{"code":"return 1;"}}],"streams":[{"fromStepId":"1","toStepId":"2"}]}"""
         val c2 = FlowProposalParser.parse("```kaivoflow\n$old\n```", null, catalog, newId, 5)!!
         assertTrue(c2.errors.toString(), c2.isUsable)

@@ -132,7 +132,10 @@ fun ChatHistorySheet(
                 ) {
                     items(sessions, key = { it.id }) { session ->
                         val isActive = session.id == activeSessionId
-                        val lastMessage = session.messages.lastOrNull()?.text ?: "No messages"
+                        // A plain one-line preview: markdown marks and diagrams are noise in a list.
+                        val lastMessage = session.messages.lastOrNull()?.text
+                            ?.replace(Regex("```[\\s\\S]*?```"), "[diagram]")?.replace(Regex("[*_`#>]+"), "")?.replace(Regex("\\s+"), " ")?.trim()
+                            ?.ifBlank { null } ?: "No messages"
                         val timeStr = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(session.updatedAt))
 
                         Box(
@@ -168,6 +171,9 @@ fun ChatHistorySheet(
                                             color = colors.inkPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            // Without a weight the title takes the whole row and squeezes the Flow chip to a
+                                            // one-letter-wide column, which made the card very tall.
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (session.flowName != null) {
                                             Box(
@@ -176,7 +182,7 @@ fun ChatHistorySheet(
                                                     .background(colors.royalGold.copy(alpha = 0.15f))
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
-                                                Text(session.flowName, color = colors.royalGold, fontSize = 10.sp)
+                                                Text(session.flowName, color = colors.royalGold, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     }

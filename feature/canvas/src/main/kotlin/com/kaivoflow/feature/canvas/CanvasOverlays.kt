@@ -592,6 +592,9 @@ fun FlowInfoDialog(
     isActive: Boolean,
     lastSavedAt: Long?,
     onDismiss: () -> Unit,
+    errorFlowId: String? = null,
+    errorFlowChoices: List<com.kaivoflow.core.model.ParamOption> = emptyList(),
+    onErrorFlowChange: (String?) -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     AlertDialog(
@@ -616,6 +619,7 @@ fun FlowInfoDialog(
                     val date = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(lastSavedAt))
                     InfoRow("Last Saved", date)
                 }
+                ErrorFlowPicker(errorFlowId, errorFlowChoices, onErrorFlowChange)
             }
         },
         confirmButton = {
@@ -624,6 +628,59 @@ fun FlowInfoDialog(
             }
         },
     )
+}
+
+/**
+ * n8n's error workflow, one choice per Flow: which Flow runs when an automatic Run of this one fails. The chosen Flow should
+ * start with "When a Flow fails"; it receives the error, the failed Step and the Run id.
+ */
+@Composable
+private fun ErrorFlowPicker(
+    selectedId: String?,
+    choices: List<com.kaivoflow.core.model.ParamOption>,
+    onChange: (String?) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    var open by remember { mutableStateOf(false) }
+    val selectedLabel = choices.firstOrNull { it.value == selectedId }?.label ?: if (selectedId == null) "None" else "A deleted Flow"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .clip(KaivoShapes.chip)
+            .background(colors.surfaceElevated.copy(alpha = 0.6f))
+            .padding(12.dp),
+    ) {
+        Text("If an automatic run fails", style = androidx.compose.material3.MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+        Text(
+            "Run another Flow that starts with \"When a Flow fails\" to alert you or clean up. Manual runs never trigger it.",
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+            color = colors.inkMuted,
+        )
+        Spacer(Modifier.height(8.dp))
+        Box {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(KaivoShapes.chip)
+                    .border(1.dp, colors.hairline, KaivoShapes.chip)
+                    .clickable { open = true }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(KaivoIcons.icon("error"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(selectedLabel, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                Icon(KaivoIcons.icon("unfoldMore"), contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(16.dp))
+            }
+            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("None") }, onClick = { open = false; onChange(null) })
+                choices.forEach { option ->
+                    androidx.compose.material3.DropdownMenuItem(text = { Text(option.label) }, onClick = { open = false; onChange(option.value) })
+                }
+            }
+        }
+    }
 }
 
 @Composable

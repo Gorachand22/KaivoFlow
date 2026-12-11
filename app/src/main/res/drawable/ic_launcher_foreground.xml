@@ -1,21 +1,79 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- KaivoFlow mark: a Golden Current orb with two Stream arcs, drawn with vectors only. -->
+<!--
+  KaivoFlow mark: three nodes joined by one flowing current (a workflow, drawn as light).
+  Everything sits inside the 66dp adaptive-icon safe zone (21..87).
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- soft halo behind the mark -->
+    <path android:pathData="M54,54 m-30,0 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="30">
+                <item android:offset="0" android:color="#40F3C677" />
+                <item android:offset="1" android:color="#00F3C677" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- the current: one S-shaped stream from the first node to the last -->
     <path
-        android:pathData="M54,30 m-17,0 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0"
-        android:fillColor="#F3C677" />
+        android:pathData="M34,40 C50,40 58,68 74,68"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34" android:startY="40"
+                android:endX="74" android:endY="68">
+                <item android:offset="0" android:color="#FFF3C677" />
+                <item android:offset="0.55" android:color="#FFF28BA8" />
+                <item android:offset="1" android:color="#FF9D7BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- a thin orbit that frames the stream -->
     <path
-        android:pathData="M37,66 C37,80 71,80 71,66"
-        android:strokeColor="#F28BA8"
-        android:strokeWidth="4"
-        android:strokeLineCap="round" />
+        android:pathData="M30,66 A26,26 0 0,1 66,30"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#80F3C677"
+        android:fillColor="#00000000" />
     <path
-        android:pathData="M30,74 C30,92 78,92 78,74"
-        android:strokeColor="#9D7BFF"
-        android:strokeWidth="3"
-        android:strokeLineCap="round" />
+        android:pathData="M78,42 A26,26 0 0,1 42,78"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#669D7BFF"
+        android:fillColor="#00000000" />
+
+    <!-- nodes -->
+    <path android:pathData="M34,40 m-6.5,0 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0" android:fillColor="#FFF3C677" />
+    <path android:pathData="M74,68 m-6.5,0 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0" android:fillColor="#FF9D7BFF" />
+    <path android:pathData="M54,54 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" android:fillColor="#FF0E0B18" />
+    <path android:pathData="M54,54 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="52.5"
+                android:centerY="52.5"
+                android:gradientRadius="7">
+                <item android:offset="0" android:color="#FFFFE6B0" />
+                <item android:offset="1" android:color="#FFF28BA8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- small highlights -->
+    <path android:pathData="M32,38 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#CCFFFFFF" />
+    <path android:pathData="M72,66 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#99FFFFFF" />
 </vector>

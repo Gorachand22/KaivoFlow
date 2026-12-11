@@ -47,15 +47,18 @@ object AgentFlowCompiler {
         "device" to "device.notify",
         "web_search" to "net.http",
         "workflow" to "flow.subflow",
-        "code" to "code.script",
+        "code" to "code.javascript",
         "http" to "net.http",
         "calendar" to "device.calendar_event",
-        "contacts" to "device.contact_lookup",
+        "contacts" to "device.contact",
         "table" to "logic.table",
         "file" to "device.file",
+        "knowledge" to "ai.knowledge",
     )
     internal val FIXED_PARAMS = mapOf(
         "device.notify" to mapOf<String, Any?>("mode" to "notification"),
+        // Search only: the agent may read a knowledge base, never change it. A tool's own params can name another base.
+        "ai.knowledge" to mapOf<String, Any?>("operation" to "search", "collection" to "my_knowledge", "embedProvider" to "local", "topK" to 4),
     )
 
     /** Provider-safe, unique tool name; shared with the production compile so a tool has the same name in both. */
@@ -65,6 +68,126 @@ object AgentFlowCompiler {
         return name
     }
 
+    /** Tool maps for one Step `tools` list. [unattended] says whether a tool may act when nobody is asked. */
+    internal fun toolMaps(
+        list: List<AgentTool>,
+        webSearch: Boolean,
+        unattended: (AgentTool) -> Boolean,
+        rateLimit: Int?,
+        onUnavailable: (AgentTool) -> Unit,
+    ): List<Map<String, Any?>> {
+        val used = HashSet<String>()
+        val effective = ArrayList<AgentTool>(list.filter { it.isEnabled && it.type != SUB_AGENT_TYPE })
+        if (webSearch && effective.none { it.type == "web_search" || it.name.contains("Search", ignoreCase = true) }) {
+            effective.add(
+                AgentTool(
+                    type = "web_search",
+                    name = "Web Search",
+                    description = "Searches the web for up-to-date information, news, and answers",
+                    isEnabled = true,
+                    allowUnattended = true,
+                    stepType = "net.http",
+                    params = mapOf("url" to "https://api.duckduckgo.com/"),
+                ),
+            )
+        }
+        val out = ArrayList<Map<String, Any?>>()
+        for (t in effective) {
+            val step = if (t.stepType.isNotBlank()) t.stepType else STEP_FOR_TYPE[t.type]
+            if (step == null) { onUnavailable(t); continue }
+            val baseParams = FIXED_PARAMS[step] ?: emptyMap()
+            out += buildMap {
+                put("step", step)
+                put("name", toolName(t, step, used))
+                put("description", t.description.take(300).ifBlank { t.name })
+                put("params", if (t.params.isNotEmpty()) baseParams + t.params else baseParams)
+                put("allowUnattended", unattended(t))
+                if (rateLimit != null) put("rateLimit", rateLimit)
+            }
+        }
+        return out
+    }
+
+    /** The skills as the Step wants them: enabled, with instructions. Text is neutralised so a double brace is never read as an expression. */
+    internal fun skillParams(agent: CustomAgent): List<Map<String, Any?>> =
+        agent.skills.filter { it.isEnabled && it.instructions.isNotBlank() }.map {
+            mapOf(
+                "id" to skillId(it),
+                "name" to StepTools.neutralize(it.name),
+                "description" to StepTools.neutralize(it.description.take(300)),
+                "instructions" to StepTools.neutralize(it.instructions),
+            )
+        }
+
+    /** Skills a person added but never gave instructions: they cannot be loaded, so they are listed for a note. */
+    internal fun skillsWithoutInstructions(agent: CustomAgent): List<AgentSkill> =
+        agent.skills.filter { it.isEnabled && it.instructions.isBlank() }
+
+    internal fun skillId(s: AgentSkill): String = s.id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64).ifBlank { "skill" }
+
+    /** Sub-agents the Step can delegate to, plus the ones that cannot be built (missing agent). */
+    internal data class SubAgentParams(val config: Map<String, Any?>?, val missing: List<String>)
+
+    internal fun subAgentParams(agent: CustomAgent, children: Map<String, CustomAgent>, unattendedFromAuthor: Boolean): SubAgentParams {
+        val cfg = agent.subAgents
+        val enabled = cfg.agents.filter { it.isEnabled }
+        if (enabled.isEmpty()) return SubAgentParams(null, emptyList())
+        val missing = ArrayList<String>()
+        val built = ArrayList<Map<String, Any?>>()
+        val usedIds = HashSet<String>()
+        for (item in enabled) {
+            val child = children[item.agentId]
+            if (child == null) { missing += item.name.ifBlank { item.agentId }; continue }
+            var id = child.id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(40).ifBlank { "agent" }
+            while (!usedIds.add(id)) id = id.take(36) + "_" + usedIds.size
+            val childTools = toolMaps(
+                child.tools, child.webSearchEnabled,
+                unattended = { if (unattendedFromAuthor) it.allowUnattended else false },
+                rateLimit = child.settings.rateLimitPerTool.coerceIn(1, 100),
+                onUnavailable = {},
+            )
+            val system = buildString {
+                append(StepTools.neutralize(plain(child.instructions)))
+                if (child.knowledge.isNotEmpty()) {
+                    append("\n\nKnowledge you may use:\n")
+                    child.knowledge.forEach { append("- ").append(StepTools.neutralize(it.title)).append(": ").append(StepTools.neutralize(plain(it.content))).append('\n') }
+                }
+            }.trim()
+            built += buildMap {
+                put("id", id)
+                put("name", item.name.ifBlank { child.name })
+                put("useWhen", item.useWhen)
+                put("system", system.ifBlank { "You are ${child.name.ifBlank { "a specialist" }}." })
+                if (childTools.isNotEmpty()) put("tools", childTools)
+            }
+        }
+        if (built.isEmpty()) return SubAgentParams(null, missing)
+        val routing = if (cfg.customModelRoutingEnabled) buildMap<String, String> {
+            if (cfg.lowDifficultyModel.isNotBlank()) put("low", cfg.lowDifficultyModel)
+            if (cfg.mediumDifficultyModel.isNotBlank()) put("medium", cfg.mediumDifficultyModel)
+            if (cfg.highDifficultyModel.isNotBlank()) put("high", cfg.highDifficultyModel)
+        } else emptyMap()
+        return SubAgentParams(
+            buildMap {
+                put("maxCalls", cfg.maxChildren.coerceIn(1, 50))
+                if (routing.isNotEmpty()) put("routing", routing)
+                put("agents", built)
+            },
+            missing,
+        )
+    }
+
+    /** A sub-agent's stored text as plain text. Expressions are not resolved for sub-agents, so their source text is kept. */
+    private fun plain(stored: String): String = when (val v = com.kaivoflow.core.model.ExprFieldCodec.decode(stored)) {
+        is com.kaivoflow.core.model.ParamValue.Expr -> v.text
+        is com.kaivoflow.core.model.ParamValue.Fixed -> v.value?.toString().orEmpty()
+    }
+
+    /** The `reasoning` Step parameter: the effort in lower case, or null when the author left reasoning off. */
+    internal fun reasoningParam(s: AgentSettings): String? = if (s.reasoningEnabled) s.reasoningEffort.trim().lowercase().takeIf { it in setOf("low", "medium", "high") } ?: "medium" else null
+
+    const val SUB_AGENT_TYPE = "sub_agent"
+
     fun compile(
         agent: CustomAgent,
         systemText: String,
@@ -73,40 +196,20 @@ object AgentFlowCompiler {
         model: String,
         credentialId: String?,
         baseUrl: String,
+        /** The agents this one may delegate to, by agent id. A missing one is left out and noted. */
+        children: Map<String, CustomAgent> = emptyMap(),
+        /** Knowledge too large for the instructions, already resolved; the Step searches it with a tool. */
+        searchable: List<com.kaivoflow.core.ai.knowledge.KnowledgeDoc>? = null,
     ): Compiled {
         val unavailable = ArrayList<String>()
-        val used = HashSet<String>()
-        val tools = ArrayList<Map<String, Any?>>()
-        val effectiveTools = ArrayList<AgentTool>(agent.tools.filter { it.isEnabled })
-        if (agent.webSearchEnabled && effectiveTools.none { it.type == "web_search" || it.name.contains("Search", ignoreCase = true) }) {
-            effectiveTools.add(
-                AgentTool(
-                    type = "web_search",
-                    name = "Web Search",
-                    description = "Searches the web for up-to-date information, news, and answers",
-                    stepType = "net.http",
-                    params = mapOf("url" to "https://api.duckduckgo.com/"),
-                )
-            )
+        // A test run asks a person before any tool acts; nothing here may run on its own.
+        val tools = toolMaps(agent.tools, agent.webSearchEnabled, unattended = { false }, rateLimit = null) {
+            unavailable += "${it.name} (${it.type}) has no implementation yet"
         }
-        effectiveTools.forEach { t ->
-            val step = if (t.stepType.isNotBlank()) t.stepType else STEP_FOR_TYPE[t.type]
-            if (step == null) {
-                unavailable += "${t.name} (${t.type}) has no implementation yet"
-                return@forEach
-            }
-            val name = toolName(t, step, used)
-            val baseParams = FIXED_PARAMS[step] ?: emptyMap()
-            val mergedParams = if (t.params.isNotEmpty()) baseParams + t.params else baseParams
-            tools += mapOf(
-                "step" to step,
-                "name" to name,
-                "description" to t.description.take(300).ifBlank { t.name },
-                "params" to mergedParams,
-                // A test run asks a person before any tool acts; nothing here may run on its own.
-                "allowUnattended" to false,
-            )
-        }
+        val sub = subAgentParams(agent, children, unattendedFromAuthor = false)
+        sub.missing.forEach { unavailable += "sub-agent $it is no longer in your agents" }
+        agent.skills.filter { it.isEnabled && it.instructions.isBlank() }.forEach { unavailable += "skill ${it.name} has no instructions" }
+        val skills = skillParams(agent)
         val kind = provider.toKind()
         val chatModel = buildMap<String, Any?> {
             put("provider", kind.key)
@@ -122,6 +225,11 @@ object AgentFlowCompiler {
             put("system", StepTools.neutralize(systemText))
             put("chatModel", chatModel)
             if (tools.isNotEmpty()) put("tools", tools)
+            if (skills.isNotEmpty()) put("skills", skills)
+            sub.config?.let { put("subAgents", it) }
+            searchable?.takeIf { it.isNotEmpty() }?.let { docs -> put("knowledge", docs.map { mapOf("title" to StepTools.neutralize(it.title), "content" to StepTools.neutralize(it.content)) }) }
+            reasoningParam(agent.settings)?.let { put("reasoning", it) }
+            put("toolConcurrency", agent.settings.toolCallConcurrency.coerceIn(1, 8))
             put("maxIterations", agent.settings.maxIterations.coerceIn(1, 50))
             put("maxToolCalls", agent.settings.maxToolCalls.coerceIn(0, 200))
             put("maxTotalTokens", agent.settings.maxTotalTokens.toLong().coerceAtLeast(1_000))

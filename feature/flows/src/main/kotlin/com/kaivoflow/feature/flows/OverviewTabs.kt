@@ -828,7 +828,7 @@ fun DataTableCardItem(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "${table.rowCount} rows • ${table.columns.size} columns | Created ${formatSimpleDate(table.createdAt)}",
+                    "${table.rowCount} row${if (table.rowCount == 1) "" else "s"} · ${table.columns.size} column${if (table.columns.size == 1) "" else "s"} · Created ${formatSimpleDate(table.createdAt)}",
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
                     maxLines = 1,
@@ -1155,7 +1155,7 @@ fun DataTableDetailSheet(
                         color = colors.inkPrimary,
                     )
                     Text(
-                        "${rows.size} rows • ${table.columns.size} columns",
+                        "${rows.size} row${if (rows.size == 1) "" else "s"} · ${table.columns.size} column${if (table.columns.size == 1) "" else "s"}",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )

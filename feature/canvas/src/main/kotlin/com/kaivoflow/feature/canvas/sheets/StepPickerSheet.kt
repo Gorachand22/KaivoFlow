@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -181,6 +182,7 @@ fun StepPickerSheet(
         pageKey = null
         addAnotherSpark = false
     }
+    val liftPx = with(androidx.compose.ui.platform.LocalDensity.current) { DRAG_LIFT.toPx() }
     val gestures = DragGestures(
         onLift = { spec, at ->
             draggingSpec = spec
@@ -189,7 +191,7 @@ fun StepPickerSheet(
         onMove = { at -> dragScreenOffset = at },
         onDrop = {
             val current = draggingSpec
-            val at = dragScreenOffset
+            val at = dragScreenOffset - Offset(0f, liftPx)
             draggingSpec = null
             if (current != null) drop(current, at)
         },
@@ -205,13 +207,17 @@ fun StepPickerSheet(
     val contentMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
     val dragging = draggingSpec != null
     val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    // While a Step is carried the sheet and scrim fade away (no movement: the finger's gesture belongs to a row inside it),
+    // so the whole canvas is visible to aim at.
+    val sheetAlpha by androidx.compose.animation.core.animateFloatAsState(if (dragging) 0f else 1f, androidx.compose.animation.core.tween(180), label = "sheetFade")
+    val scrimAlpha by androidx.compose.animation.core.animateFloatAsState(if (dragging) 0f else 0.6f, androidx.compose.animation.core.tween(180), label = "scrimFade")
 
     Box(Modifier.fillMaxSize()) {
         // Scrim
         Box(
             Modifier
                 .fillMaxSize()
-                .background(colors.canvasVoid.copy(alpha = if (dragging) 0.15f else 0.6f))
+                .background(colors.canvasVoid.copy(alpha = scrimAlpha))
                 .clickable(enabled = !dragging, onClickLabel = "Close Step picker", onClick = onDismiss),
         )
 
@@ -225,8 +231,9 @@ fun StepPickerSheet(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .pickerAlpha(sheetAlpha)
                     .clip(sheetShape)
-                    .background(colors.surfaceAtelier.copy(alpha = if (dragging) 0.35f else 0.98f))
+                    .background(colors.surfaceAtelier.copy(alpha = 0.98f))
                     .border(1.dp, colors.hairline, sheetShape)
                     .imePadding()
                     .navigationBarsPadding()
@@ -345,21 +352,44 @@ fun StepPickerSheet(
             }
         }
 
-        // Fullscreen drag preview floating freely across the entire canvas.
+        // Hint while carrying a Step.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = dragging,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
+        ) {
+            Text(
+                "Release to place the Step here",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.canvasVoid,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(colors.royalGold)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        // The carried Step: lifts with a small spring, tilts a little and floats above the finger so it stays visible.
         draggingSpec?.let { dragged ->
             val accent = colors.categoryColor(dragged.category)
+            val lift = remember(dragged.id) { androidx.compose.animation.core.Animatable(0.85f) }
+            LaunchedEffect(dragged.id) {
+                lift.animateTo(1.06f, androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 500f))
+            }
             Box(
                 Modifier
                     .offset {
                         IntOffset(
                             (dragScreenOffset.x - 110.dp.roundToPx()).toInt(),
-                            (dragScreenOffset.y - 42.dp.roundToPx()).toInt(),
+                            (dragScreenOffset.y - 42.dp.roundToPx() - DRAG_LIFT.roundToPx()).toInt(),
                         )
                     }
+                    .pickerLift(lift.value)
                     .width(220.dp)
                     .clip(KaivoShapes.stepCard)
                     .background(colors.surfaceCard)
-                    .border(2.dp, colors.royalGold, KaivoShapes.stepCard)
+                    .border(2.dp, androidx.compose.ui.graphics.Brush.linearGradient(listOf(accent, colors.royalGold)), KaivoShapes.stepCard)
                     .padding(12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -373,6 +403,20 @@ fun StepPickerSheet(
             }
         }
     }
+}
+
+/** How far above the finger a carried Step floats. */
+private val DRAG_LIFT = 64.dp
+
+private fun Modifier.pickerAlpha(a: Float): Modifier = this.graphicsLayer { alpha = a }
+
+private fun Modifier.pickerLift(scale: Float): Modifier = this.graphicsLayer {
+    scaleX = scale
+    scaleY = scale
+    rotationZ = -2f * ((scale - 0.85f) / 0.21f).coerceIn(0f, 1f)
+    shadowElevation = 24f
+    shape = KaivoShapes.stepCard
+    clip = false
 }
 
 // ------------------------------------------------------------------ persistence

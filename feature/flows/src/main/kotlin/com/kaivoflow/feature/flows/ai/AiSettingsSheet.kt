@@ -3,6 +3,7 @@ package com.kaivoflow.feature.flows.ai
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -99,11 +103,9 @@ fun AiSettingsSheet(
     var selectedTabIndex by remember { mutableIntStateOf(initialTabIndex.coerceIn(0, 3)) }
     val tabs = listOf("Providers", "Skills", "Connectors", "Preferences")
 
-    // In-memory skills state initialized with default built-in skills
-    val skillsList = remember {
-        mutableStateListOf<AiSkill>().apply {
-            addAll(BuiltInSkills.defaultSkills)
-        }
+    // Skills come from the saved preferences, so a switch or a new skill lasts and Ask AI really uses it.
+    val skillsList = remember(preferences.disabledSkillIds, preferences.customSkills) {
+        mutableStateListOf<AiSkill>().apply { addAll(preferences.skills) }
     }
 
     // Connectors state: Browser Automation
@@ -141,6 +143,12 @@ fun AiSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // Never grow under the status bar: cap the sheet just below it, content scrolls inside.
+                .heightIn(
+                    max = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp -
+                        androidx.compose.foundation.layout.WindowInsets.statusBars
+                            .asPaddingValues().calculateTopPadding() - 24.dp,
+                )
                 .padding(bottom = 24.dp),
         ) {
             // Header Row
@@ -153,7 +161,7 @@ fun AiSettingsSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        KaivoIcons.icon("sparkle"),
+                        KaivoIcons.icon("sparkles"),
                         contentDescription = null,
                         tint = colors.royalGold,
                         modifier = Modifier.size(24.dp),
@@ -175,41 +183,43 @@ fun AiSettingsSheet(
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
-                        KaivoIcons.icon("x"),
+                        KaivoIcons.icon("close"),
                         contentDescription = "Close",
                         tint = colors.inkSecondary,
                     )
                 }
             }
 
-            // Tab Navigation Row
-            TabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = colors.surfaceCard,
-                contentColor = colors.royalGold,
-                indicator = { tabPositions ->
-                    TabRowDefaults.SecondaryIndicator(
-                        Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
-                        color = colors.royalGold,
-                        height = 2.dp,
-                    )
-                },
+            // Tabs: one line each, scrollable, so no label ever wraps.
+            val tabIcons = listOf("key", "sparkles", "plug", "settings")
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 tabs.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTabIndex == index,
-                        onClick = { selectedTabIndex = index },
-                        text = {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                fontWeight = if (selectedTabIndex == index) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selectedTabIndex == index) colors.royalGold else colors.inkSecondary,
-                            )
-                        },
-                    )
+                    val selected = selectedTabIndex == index
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) colors.royalGold else colors.surfaceCard)
+                            .border(1.dp, if (selected) colors.royalGold else colors.hairline, RoundedCornerShape(50))
+                            .clickable { selectedTabIndex = index }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(KaivoIcons.icon(tabIcons[index]), null, tint = if (selected) Color.Black else colors.inkSecondary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.Black else colors.inkPrimary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(4.dp))
 
             // Tab Content
             Column(
@@ -229,26 +239,17 @@ fun AiSettingsSheet(
                         skills = skillsList,
                         onToggleSkill = { skillId, isEnabled ->
                             val index = skillsList.indexOfFirst { it.id == skillId }
-                            if (index != -1) {
-                                skillsList[index] = skillsList[index].copy(isEnabled = isEnabled)
-                            }
+                            if (index != -1) skillsList[index] = skillsList[index].copy(isEnabled = isEnabled)
+                            val off = if (isEnabled) preferences.disabledSkillIds - skillId else preferences.disabledSkillIds + skillId
+                            onUpdatePreferences(preferences.copy(disabledSkillIds = off))
                         },
                         onAddSkillClick = { showAddSkillDialog = true },
                         onDeleteSkill = { skillId ->
                             skillsList.removeAll { it.id == skillId }
+                            onUpdatePreferences(preferences.copy(customSkills = preferences.customSkills.filterNot { it.id == skillId }))
                         },
                     )
-                    2 -> ConnectorsTabContent(
-                        isBrowserConnected = isBrowserConnected,
-                        isBrowserEnabled = isBrowserEnabled,
-                        browserEndpoint = browserEndpoint,
-                        onConnectClick = { showBrowserConfigDialog = true },
-                        onToggleEnabled = { isBrowserEnabled = it },
-                        onDisconnect = {
-                            isBrowserConnected = false
-                            isBrowserEnabled = false
-                        },
-                    )
+                    2 -> HonestConnectorsTab(onOpenProviders = { selectedTabIndex = 0 })
                     3 -> PreferencesTabContent(
                         preferences = preferencesList,
                         communicationStyle = communicationStyle,
@@ -282,16 +283,16 @@ fun AiSettingsSheet(
         AddSkillDialog(
             onDismiss = { showAddSkillDialog = false },
             onAdd = { id, name, desc, instructions ->
-                skillsList.add(
-                    AiSkill(
-                        id = id.lowercase().replace(" ", "-"),
-                        name = name,
-                        description = desc,
-                        instructions = instructions,
-                        isBuiltIn = false,
-                        isEnabled = true,
-                    )
+                val skill = AiSkill(
+                    id = id.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "skill-${System.currentTimeMillis()}" },
+                    name = name,
+                    description = desc,
+                    instructions = instructions,
+                    isBuiltIn = false,
+                    isEnabled = true,
                 )
+                skillsList.add(skill)
+                onUpdatePreferences(preferences.copy(customSkills = preferences.customSkills.filterNot { it.id == skill.id } + skill))
                 showAddSkillDialog = false
             },
         )
@@ -571,11 +572,15 @@ private fun SkillsTabContent(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f),
                     ) {
+                        // The name gives way (ellipsis) so the badge never gets squeezed into a vertical stack.
                         Text(
                             text = skill.name,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(Modifier.width(8.dp))
                         if (skill.isBuiltIn) {
@@ -587,6 +592,8 @@ private fun SkillsTabContent(
                             ) {
                                 Text(
                                     text = "Built-in",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.royalGold,
@@ -1180,4 +1187,47 @@ private fun AddPreferenceDialog(
             }
         },
     )
+}
+
+/**
+ * What Ask AI is connected to, truthfully: the AI provider (Providers tab), the app's own data and tools (always on), and
+ * what is not built yet, marked as such instead of a switch that does nothing.
+ */
+@Composable
+private fun HonestConnectorsTab(onOpenProviders: () -> Unit) {
+    val colors = KaivoTheme.colors
+    @Composable
+    fun row(title: String, body: String, icon: String, status: String, statusColor: Color, onClick: (() -> Unit)? = null) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 5.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceCard)
+                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(colors.royalGold.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(KaivoIcons.icon(icon), null, tint = colors.royalGold, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor, maxLines = 1)
+        }
+    }
+    Text(
+        "What Ask AI can reach. Nothing here sends your data anywhere you did not choose.",
+        style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary, modifier = Modifier.padding(bottom = 10.dp),
+    )
+    row("AI provider", "The model that thinks for Ask AI. Pick or change it in Providers.", "key", "Set up", colors.royalGold, onOpenProviders)
+    row("Your workflows and runs", "Read your Flows, test Steps in the sandbox, look at past runs to fix errors.", "flow", "Always on", colors.statusSuccess)
+    row("Variables, tables and credentials", "Sees names only. Secret values never reach the AI.", "lock", "Always on", colors.statusSuccess)
+    row("Instance MCP", "Let other AI apps run your chosen workflows: Settings, Instance MCP tab.", "api", "In Settings", colors.inkSecondary)
+    row("Browser automation", "Let Ask AI use a web browser for you.", "globe", "Coming soon", colors.inkMuted)
 }

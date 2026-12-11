@@ -218,13 +218,17 @@ class AgentLoopTest {
         assertTrue(last.sumOf { it.text.length } < 4_000)
     }
 
-    @Test fun `memory is loaded, only the final answer is stored, and the window holds`() = runBlocking {
+    @Test fun `memory is loaded, the answer and a record of its tool calls are stored, and the window holds`() = runBlocking {
         val mem = WindowMemory(maxMessages = 4)
         val search = FakeTool("search") { ToolOutcome("tool noise") }
         loop(ScriptedModel(call("search", mapOf("q" to "x")), say("first answer")), listOf(search), memory = mem).run(null, "q1", memoryKey = "k")
         val m2 = ScriptedModel(say("second answer"))
         loop(m2, memory = mem).run(null, "q2", memoryKey = "k")
-        assertEquals(listOf("q1", "first answer", "q2"), m2.requests[0].messages.map { it.text })
+        // the raw tool result is never remembered, but a short record of the call is, so the next turn knows what was done
+        val remembered = m2.requests[0].messages.map { it.text }
+        assertEquals("q1", remembered[0]); assertEquals("q2", remembered[2])
+        assertTrue(remembered[1].startsWith("first answer") && remembered[1].contains("[Tools used for this answer: search{\"q\":\"x\"}]"))
+        assertFalse(remembered.any { it.contains("tool noise") })
         loop(ScriptedModel(say("third")), memory = mem).run(null, "q3", memoryKey = "k")
         assertEquals(listOf("q2", "second answer", "q3", "third"), mem.load("k").map { it.text })
         assertTrue(mem.load("other").isEmpty())

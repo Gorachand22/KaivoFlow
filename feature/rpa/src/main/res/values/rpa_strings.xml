@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rpa_screen_service_label">KaivoFlow RPA</string>
+    <string name="rpa_screen_service_description">Lets your KaivoFlow RPA flows read and use other apps the way you do: tap buttons, fill in fields, scroll and read text. It only acts while one of your flows is running or while you pick an element. Nothing is sent anywhere.</string>
+</resources>

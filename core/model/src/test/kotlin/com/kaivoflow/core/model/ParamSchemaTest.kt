@@ -145,6 +145,9 @@ class ParamSchemaTest {
         )
         for ((type, kind) in expect) assertEquals(type.name, kind, ParamSpec("k", "K", type).toDef().kind)
         assertTrue(ParamSpec("k", "K", ParamType.Code).toDef().kind is ParamKind.Code)
+        // A credential field is a vault id: it gets the vault picker.
+        assertTrue(ParamSpec("credential", "Key", ParamType.Secret).toDef().kind is ParamKind.CredentialPick)
+        assertTrue(ParamSpec("embedCredential", "Key", ParamType.Secret).toDef().kind is ParamKind.CredentialPick)
         val sel = ParamSpec("k", "K", ParamType.Select, options = persistentListOf(ParamOption("x", "X"))).toDef().kind as ParamKind.Choice
         assertEquals("x", (sel.options as OptionSource.Static).options.single().value)
         assertEquals(ExprMode.Only, ParamSpec("k", "K", ParamType.Expression).toDef().expr)

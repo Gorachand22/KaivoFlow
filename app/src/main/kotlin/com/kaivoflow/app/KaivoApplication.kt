@@ -29,6 +29,8 @@ class KaivoApplication : Application(), Configuration.Provider {
     @Inject lateinit var scheduler: FlowScheduler
     @Inject lateinit var flowEngine: com.kaivoflow.core.work.FlowEngine
     @Inject lateinit var sparkRuntime: SparkRuntime
+    @Inject lateinit var mcpServer: com.kaivoflow.core.work.McpServer
+    @Inject lateinit var rpaTriggers: com.kaivoflow.feature.rpa.trigger.RpaTriggerEngine
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -43,5 +45,14 @@ class KaivoApplication : Application(), Configuration.Provider {
         appScope.launch { runCatching { flowEngine.recoverAndPrune() } }
         appScope.launch { runCatching { scheduler.rescheduleAll() } }
         runCatching { sparkRuntime.start() }
+        // The MCP server only starts when the person turned it on in Settings.
+        runCatching { mcpServer.apply() }
+        // RPA studio triggers: notifications and SMS come through the Engine's read-only tap (one listener for the
+        // whole app); the engine also arms schedules and phone-event listening for flows that have triggers.
+        runCatching {
+            rpaTriggers.start()
+            com.kaivoflow.core.work.alwayson.PhoneEventTap.addNotificationListener { app, title, text, at, ongoing -> rpaTriggers.onNotification(app, title, text, at, ongoing) }
+            com.kaivoflow.core.work.alwayson.PhoneEventTap.addSmsListener { sender, body, at -> rpaTriggers.onSms(sender, body, at) }
+        }
     }
 }

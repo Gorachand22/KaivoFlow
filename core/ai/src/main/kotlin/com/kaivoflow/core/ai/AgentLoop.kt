@@ -2,6 +2,9 @@ package com.kaivoflow.core.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -77,6 +80,11 @@ data class AgentResult(
     val fallbackUsed: Boolean = false,
     val usageByModel: Map<String, Usage> = emptyMap(),
     val cost: CostEstimate? = null,
+    /**
+     * The whole conversation of this run as the model saw it last: user message, every tool call and tool result, answers.
+     * Pass it back as `resume` to continue the same work with its full tool context instead of a text summary.
+     */
+    val transcript: List<ChatMessage> = emptyList(),
 ) {
     val isSuccess: Boolean get() = outcome == AgentOutcome.Completed
 }
@@ -119,6 +127,12 @@ class AgentLoop(
     private val structuredViaTool: Boolean = true,
     /** Ask the model once to continue when its answer is cut by the output limit. */
     private val continueOnLength: Boolean = true,
+    /**
+     * How many tool calls of one model turn may run at the same time. 1 keeps them strictly one after another.
+     * Only tools that are [AgentTool.parallelSafe] overlap; everything else, and every call that needs a person's
+     * approval, still runs alone and in the order the model asked for it.
+     */
+    private val toolConcurrency: Int = 1,
 ) {
     private val client: ChatModelClient = ChatModels.withFallbacks(model, fallbacks)
 
@@ -144,17 +158,27 @@ class AgentLoop(
         var continues = 0
         val ledger = UsageLedger()
         val trace = ArrayList<ToolTrace>()
+        var history: List<ChatMessage> = emptyList()
+        /** Index of this run's user message in [history]; what follows is this run's own work. */
+        var runStart = 0
         val usage: Usage get() = ledger.total
 
+        private val emitLock = Mutex()
+
+        /** One event at a time, so overlapping tool calls cannot interleave a listener's work. */
         suspend fun emit(e: AgentEvent) {
-            val s = sink ?: return
-            try { s(e) } catch (c: CancellationException) { throw c } catch (_: Throwable) { sink = null }
+            emitLock.withLock {
+                val s = sink ?: return
+                try { s(e) } catch (c: CancellationException) { throw c } catch (_: Throwable) { sink = null }
+            }
         }
+
+        fun addTrace(t: ToolTrace) { synchronized(trace) { trace += t } }
     }
 
     /** Events as a cold Flow: collecting runs the agent. The last event is [AgentEvent.Done] unless cancelled. */
-    fun runStreaming(instructions: String?, task: String, untrustedData: String? = null, memoryKey: String = "default"): Flow<AgentEvent> =
-        channelFlow { run(instructions, task, untrustedData, memoryKey) { send(it) } }.buffer(Channel.UNLIMITED)
+    fun runStreaming(instructions: String?, task: String, untrustedData: String? = null, memoryKey: String = "default", resume: List<ChatMessage>? = null): Flow<AgentEvent> =
+        channelFlow { run(instructions, task, untrustedData, memoryKey, resume = resume) { send(it) } }.buffer(Channel.UNLIMITED)
 
     /**
      * Runs one task. [untrustedData] (Items, webhook or SMS text) is fenced as data and appended to
@@ -166,11 +190,17 @@ class AgentLoop(
         task: String,
         untrustedData: String? = null,
         memoryKey: String = "default",
+        /**
+         * The transcript of an earlier run of the same work ([AgentResult.transcript]). When given, the run continues from it
+         * (every earlier tool call and result is still there) and [task] is added as the next user message; memory is not
+         * loaded again.
+         */
+        resume: List<ChatMessage>? = null,
         onEvent: (suspend (AgentEvent) -> Unit)? = null,
     ): AgentResult = coroutineScope {
         val state = State(WallClock(limits.maxWallMs), onEvent)
         state.emit(AgentEvent.RunStarted)
-        val worker = async { loop(state, instructions, task, untrustedData, memoryKey) }
+        val worker = async { loop(state, instructions, task, untrustedData, memoryKey, resume) }
         val watchdog = launch {
             while (true) {
                 val rem = state.wall.remainingMs()
@@ -191,16 +221,23 @@ class AgentLoop(
         result
     }
 
-    private suspend fun loop(state: State, instructions: String?, task: String, untrustedData: String?, memoryKey: String): AgentResult {
+    private suspend fun loop(state: State, instructions: String?, task: String, untrustedData: String?, memoryKey: String, resume: List<ChatMessage>?): AgentResult {
         val nonce = nonceSource()
         val offered = tools.offered(policy)
         val specs = tools.specs(policy)
         val finalSpec: ToolSpec? = if (parser != null && structuredViaTool && specs.none { it.name == FinalAnswer.TOOL_NAME }) FinalAnswer.spec(parser.schema) else null
         val system = SystemPrompt.build(instructions, parser?.schema, nonce, hasTools = specs.isNotEmpty(), finalAnswerTool = finalSpec != null)
         val userText = if (untrustedData.isNullOrBlank()) task else "$task\n\n${UntrustedData.wrap("input_data", untrustedData, nonce)}"
-        val history = ArrayList<ChatMessage>(memory?.load(memoryKey).orEmpty())
+        val history = ArrayList<ChatMessage>(resume ?: memory?.load(memoryKey).orEmpty())
+        // Providers want user and assistant turns to alternate; a run that stopped on tool results gets a short assistant
+        // turn before the next user message, so the resumed conversation stays valid everywhere.
+        if (resume != null && history.lastOrNull()?.role == Role.Tool) history += ChatMessage.assistant("(I reached my step limit here and paused.)")
         history += ChatMessage.user(userText)
+        state.history = history
+        state.runStart = history.size - 1
         var toolErrorStreak = 0
+        // The same call that already failed, asked again, cannot work. Say so, so the model changes course instead of looping.
+        val failedCalls = HashMap<String, Int>()
         var carried = "" // answer text from earlier, cut-off steps
 
         while (true) {
@@ -270,7 +307,7 @@ class AgentLoop(
                 if (problems.isEmpty()) {
                     state.trace += ToolTrace(state.iterations, FinalAnswer.TOOL_NAME, ToolRisk.Read, ToolStatus.Ok, "final answer")
                     val value = FinalAnswer.unwrap(parser!!.schema, adapted.arguments)
-                    memory?.remember(memoryKey, task, J.write(value))
+                    memory?.remember(memoryKey, task, withToolDigest(state, J.write(value)))
                     return finish(state, AgentOutcome.Completed, J.write(value), value, null)
                 }
                 state.trace += ToolTrace(state.iterations, FinalAnswer.TOOL_NAME, ToolRisk.Read, ToolStatus.BadArguments, redactor.redact(problems.first()).take(200))
@@ -281,24 +318,60 @@ class AgentLoop(
                 }
                 continue
             }
-            for (call in resp.toolCalls) {
+            val calls = resp.toolCalls
+            var next = 0
+            while (next < calls.size) {
                 coroutineContext.ensureActive()
+                val call = calls[next++]
                 if (call.name == FinalAnswer.TOOL_NAME && finalSpec != null) {
                     history += ChatMessage.tool(call, ToolErrors.format("call ${FinalAnswer.TOOL_NAME} on its own, after you have the results of the other tools."), isError = true)
                     continue
                 }
-                if (state.toolCalls >= limits.maxToolCalls) {
-                    return fail(state, AgentOutcome.ToolCallLimit, "tool_call_limit", "The agent asked for more than ${limits.maxToolCalls} tool calls.")
+                // Side-effect-free calls that follow each other may overlap, up to toolConcurrency. Results are still
+                // written to the history in the order the model asked for them.
+                val group = arrayListOf(call)
+                if (toolConcurrency > 1 && canOverlap(call, offered)) {
+                    while (next < calls.size && group.size < toolConcurrency && canOverlap(calls[next], offered) &&
+                        !(calls[next].name == FinalAnswer.TOOL_NAME && finalSpec != null)
+                    ) group += calls[next++]
                 }
-                state.toolCalls++
-                val (text, status, wrap) = runTool(state, call, offered)
-                toolErrorStreak = if (status == ToolStatus.Ok) 0 else toolErrorStreak + 1
-                history += ChatMessage.tool(call, if (wrap) UntrustedData.wrap("tool:${call.name}", text, nonce) else text, isError = status != ToolStatus.Ok)
-                if (toolErrorStreak >= limits.maxConsecutiveToolErrors) {
-                    return fail(state, AgentOutcome.TooManyToolErrors, "tool_errors", "The agent kept failing to use its tools ($toolErrorStreak failures in a row).")
+                val runnable = ArrayList<ToolCall>(group.size)
+                var limitHit = false
+                for (c in group) {
+                    if (state.toolCalls >= limits.maxToolCalls) { limitHit = true; break }
+                    state.toolCalls++
+                    runnable += c
+                }
+                val runs: List<ToolRun> = when {
+                    runnable.isEmpty() -> emptyList()
+                    runnable.size == 1 -> listOf(runTool(state, runnable[0], offered))
+                    else -> coroutineScope { runnable.map { c -> async { runTool(state, c, offered) } }.awaitAll() }
+                }
+                for ((c, r) in runnable.zip(runs)) {
+                    var (text, status, wrap) = r
+                    if (status == ToolStatus.ToolError || status == ToolStatus.BadArguments) {
+                        val sig = c.name + "|" + J.write(c.arguments)
+                        val n = (failedCalls[sig] ?: 0) + 1
+                        failedCalls[sig] = n
+                        if (n >= 2) text += "\n\nYou have made this exact call $n times and it failed every time, so repeating it cannot work. Stop, read the error again, look at the current state, and take a different approach."
+                    }
+                    toolErrorStreak = if (status == ToolStatus.Ok) 0 else toolErrorStreak + 1
+                    history += ChatMessage.tool(c, if (wrap) UntrustedData.wrap("tool:${c.name}", text, nonce) else text, isError = status != ToolStatus.Ok)
+                    if (toolErrorStreak >= limits.maxConsecutiveToolErrors) {
+                        return fail(state, AgentOutcome.TooManyToolErrors, "tool_errors", "The agent kept failing to use its tools ($toolErrorStreak failures in a row).")
+                    }
+                }
+                if (limitHit) {
+                    return fail(state, AgentOutcome.ToolCallLimit, "tool_call_limit", "The agent asked for more than ${limits.maxToolCalls} tool calls.")
                 }
             }
         }
+    }
+
+    private fun canOverlap(call: ToolCall, offered: List<AgentTool>): Boolean {
+        if (call.argumentsError != null) return false
+        val tool = offered.firstOrNull { it.name == call.name } ?: return false
+        return tool.parallelSafe && tool.riskFor(call.arguments) == tool.risk
     }
 
     /** One model call. Streams (and reports) only when someone listens; otherwise a plain call. */
@@ -361,7 +434,7 @@ class AgentLoop(
     private suspend fun runTool(state: State, rawCall: ToolCall, offered: List<AgentTool>): ToolRun {
         val started = System.nanoTime()
         suspend fun record(tool: AgentTool?, status: ToolStatus, detail: String, callId: String = rawCall.id, output: String = "") {
-            state.trace += ToolTrace(state.iterations, rawCall.name, tool?.risk, status, redactor.redact(detail).take(200))
+            state.addTrace(ToolTrace(state.iterations, rawCall.name, tool?.risk, status, redactor.redact(detail).take(200)))
             state.emit(AgentEvent.ToolFinished(callId, rawCall.name, status, redactor.redact(detail).take(200), (System.nanoTime() - started) / 1_000_000, redactor.redact(output).take(4_000)))
         }
         if (rawCall.argumentsError != null && rawCall.rawArguments == null) {
@@ -394,16 +467,21 @@ class AgentLoop(
             }
             return ToolRun(text, ToolStatus.Denied, false)
         }
+        val toolTimeout = tool.timeoutMs ?: limits.perToolTimeoutMs
+        val pauseClock = tool.pausesRunClock
+        if (pauseClock) state.wall.pause()
         val outcome = try {
-            withTimeoutOrNull(limits.perToolTimeoutMs) { tool.execute(call.arguments) }
+            withTimeoutOrNull(toolTimeout) { tool.execute(call.arguments) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             ToolOutcome("the tool failed: ${e.message ?: e::class.java.simpleName}", isError = true)
+        } finally {
+            if (pauseClock) state.wall.resume()
         }
         if (outcome == null) {
-            val t = ToolErrors.format("${tool.name} did not answer within ${limits.perToolTimeoutMs / 1000.0}s.")
-            record(tool, ToolStatus.TimedOut, "timed out after ${limits.perToolTimeoutMs} ms")
+            val t = ToolErrors.format("${tool.name} did not answer within ${toolTimeout / 1000.0}s.")
+            record(tool, ToolStatus.TimedOut, "timed out after $toolTimeout ms")
             return ToolRun(t, ToolStatus.TimedOut, false)
         }
         var text = if (outcome.isError) ToolErrors.format(outcome.text, outcome.httpStatus ?: ToolErrors.statusIn(outcome.text), outcome.errorBody, redactor) else redactor.redact(outcome.text)
@@ -450,8 +528,25 @@ class AgentLoop(
             structured = outcome.value
             finalText = J.write(structured)
         }
-        memory?.remember(memoryKey, task, finalText)
+        memory?.remember(memoryKey, task, withToolDigest(state, finalText))
         return finish(state, AgentOutcome.Completed, finalText, structured, null)
+    }
+
+    /**
+     * What is remembered for the next turn: the answer plus a short record of the tool calls behind it (as n8n's agent memory
+     * keeps its steps). Without it the next turn knows what was said but not what was done, and repeats or contradicts it.
+     */
+    private fun withToolDigest(state: State, answer: String): String {
+        val calls = state.history.drop(state.runStart).flatMap { it.toolCalls }.filter { it.name != FinalAnswer.TOOL_NAME }
+        if (calls.isEmpty()) return answer
+        val results = state.history.drop(state.runStart).filter { it.role == Role.Tool }.associateBy { it.toolCallId }
+        val lines = calls.takeLast(12).joinToString("; ") { c ->
+            val args = redactor.redact(J.write(c.arguments)).let { if (it.length > 80) it.take(80) + "…" else it }
+            val r = results[c.id]
+            c.name + args + if (r?.isError == true) " (failed)" else ""
+        }
+        val more = if (calls.size > 12) " and ${calls.size - 12} earlier call(s)" else ""
+        return "$answer\n\n[Tools used for this answer: $lines$more]"
     }
 
     private fun fail(state: State, outcome: AgentOutcome, code: String, message: String) =
@@ -464,45 +559,50 @@ class AgentLoop(
             iterations = state.iterations, toolCalls = state.toolCalls, trace = state.trace.toList(),
             estimatedCost = cost.usd, error = error, truncated = state.truncated, fallbackUsed = state.fallbackUsed,
             usageByModel = state.ledger.usageByModel, cost = cost,
+            transcript = state.history.toList(),
         )
     }
 
     /**
-     * Compacts history to prevent context exhaustion and token budget blowup:
-     * 1. Proactively purges older tool responses (beyond the most recent 4) into a 1-line summary.
-     * 2. If total size still exceeds [AgentLimits.maxContextChars], replaces oldest tool results with [STUB].
+     * Keeps the history inside the context budget without throwing away what the model still needs.
+     *
+     * Nothing is touched while the history fits comfortably (60% of [AgentLimits.maxContextChars]): a model that just read a
+     * node schema must still have it three steps later, or it re-reads it or guesses. Past that point the oldest tool results
+     * are shortened to their first lines, then replaced by a stub. The six newest results and the latest loaded skill of each
+     * kind are shortened last, because they are what the next step is built on.
      */
     private fun compact(history: MutableList<ChatMessage>) {
-        val toolIndices = mutableListOf<Int>()
-        for (idx in history.indices) {
-            if (history[idx].role == Role.Tool) {
-                toolIndices.add(idx)
-            }
-        }
-        val toolsToSummarize = if (toolIndices.size > 4) toolIndices.dropLast(4) else emptyList()
-        for (idx in toolsToSummarize) {
-            val m = history[idx]
-            if (m.text != STUB && !m.text.startsWith("[Previous tool result:")) {
-                val toolName = m.toolName ?: m.toolCalls.firstOrNull()?.name ?: "tool"
-                val rawFirstLine = m.text.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-                val snippet = if (rawFirstLine.length > 80) rawFirstLine.take(80) + "..." else rawFirstLine
-                val summary = if (m.isError) {
-                    "[Previous tool result: $toolName failed: $snippet]"
-                } else {
-                    "[Previous tool result: $toolName completed: $snippet]"
-                }
-                history[idx] = m.copy(text = summary)
-            }
-        }
-
         fun size() = history.sumOf { it.text.length + it.toolCalls.sumOf { c -> J.write(c.arguments).length } }
-        var i = 0
-        while (size() > limits.maxContextChars && i < history.size - 1) {
-            val m = history[i]
-            if (m.role == Role.Tool && m.text != STUB) history[i] = m.copy(text = STUB)
-            i++
+        val soft = (limits.maxContextChars * 0.6).toInt()
+        if (size() <= soft) return
+        val tools = history.indices.filter { history[it].role == Role.Tool }
+        val pinned = tools.filter { (history[it].toolName ?: "") in PINNED_TOOLS }
+            .groupBy { J.write(history[it].toolCallArgsKey()) }.values.map { it.last() }.toSet()
+        val protectedIdx = tools.takeLast(6).toSet() + pinned
+        // 1) shorten old results to their beginning
+        for (idx in tools) {
+            if (size() <= soft) return
+            if (idx in protectedIdx) continue
+            val m = history[idx]
+            if (m.text == STUB || m.text.startsWith(DIGEST)) continue
+            history[idx] = m.copy(text = "$DIGEST${m.toolName ?: "tool"}${if (m.isError) ", failed" else ""}]: " + m.text.take(DIGEST_CHARS).trimEnd() + if (m.text.length > DIGEST_CHARS) "…" else "")
+        }
+        // 2) still too big: stub the old ones, then the protected ones except the last two
+        val order = tools.filter { it !in protectedIdx } + tools.filter { it in protectedIdx && it !in pinned }.dropLast(2) + pinned.sorted()
+        for (idx in order) {
+            if (size() <= limits.maxContextChars) return
+            if (history[idx].text != STUB) history[idx] = history[idx].copy(text = STUB)
         }
     }
 
-    private companion object { const val STUB = "[earlier tool result omitted to save space]" }
+    /** Groups skill loads by the skill they loaded, so only the newest copy of each is kept whole. */
+    private fun ChatMessage.toolCallArgsKey(): String = (toolName ?: "") + ":" + text.take(60)
+
+    private companion object {
+        const val STUB = "[earlier tool result omitted to save space]"
+        const val DIGEST = "[shortened earlier result of "
+        const val DIGEST_CHARS = 400
+        /** Results that are instructions rather than data: kept whole the longest. */
+        val PINNED_TOOLS = setOf("load_skill")
+    }
 }

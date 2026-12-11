@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaivoflow.core.ai.flowedit.FlowchartLayout
 import com.kaivoflow.core.ai.flowedit.MermaidWorkflowCodec
 import com.kaivoflow.core.design.KaivoIcons
 import com.kaivoflow.core.design.KaivoTheme
@@ -163,16 +164,37 @@ fun MermaidVisualFlowchartCard(
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                graph.nodes.forEachIndexed { index, node ->
-                    VisualNodeCard(node = node)
-
-                    // Draw connecting arrow to subsequent node if an edge exists
-                    val outgoingEdge = graph.edges.firstOrNull { it.fromId == node.id }
-                    if (outgoingEdge != null || index < graph.nodes.lastIndex) {
-                        FlowConnectorArrow(
-                            portLabel = outgoingEdge?.portLabel,
-                            isDotted = outgoingEdge?.isDotted ?: false,
+                // Run order from the Trigger; an arrow only where a real connection exists (see FlowchartLayout).
+                val layout = FlowchartLayout.of(graph)
+                layout.rows.forEachIndexed { index, row ->
+                    if (index == layout.firstUnreachable) {
+                        Text(
+                            text = "Not connected to the Trigger, so these never run:",
+                            color = Color(0xFFF87171),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
                         )
+                    }
+                    VisualNodeCard(node = row.node, warning = when {
+                        row.unreachable && row.noInput -> "NOT CONNECTED"
+                        row.unreachable -> "NEVER RUNS"
+                        else -> null
+                    })
+                    row.otherTargets.forEach { t ->
+                        Text(
+                            text = "↳ goes to ${t.label}" + (t.port?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""),
+                            color = colors.inkSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 3.dp),
+                        )
+                    }
+                    val arrow = row.arrowToNext
+                    if (arrow != null) {
+                        FlowConnectorArrow(portLabel = arrow.ifBlank { null }, isDotted = false)
+                    } else if (index < layout.rows.lastIndex) {
+                        Spacer(Modifier.height(10.dp))
                     }
                 }
             }
@@ -181,10 +203,11 @@ fun MermaidVisualFlowchartCard(
 }
 
 @Composable
-private fun VisualNodeCard(node: MermaidWorkflowCodec.ParsedMermaidNode) {
+private fun VisualNodeCard(node: MermaidWorkflowCodec.ParsedMermaidNode, warning: String? = null) {
     val colors = KaivoTheme.colors
 
     val borderColor = when {
+        warning != null -> Color(0xFFF87171)
         node.isTrigger -> colors.royalGold
         node.isBranching -> Color(0xFFF59E0B) // Amber
         node.type.startsWith("net.") || node.type.startsWith("app.") -> Color(0xFF38BDF8) // Sky
@@ -202,6 +225,7 @@ private fun VisualNodeCard(node: MermaidWorkflowCodec.ParsedMermaidNode) {
     }
 
     val badgeText = when {
+        warning != null -> warning
         node.isTrigger -> "TRIGGER"
         node.isBranching -> "BRANCH"
         else -> "STEP"

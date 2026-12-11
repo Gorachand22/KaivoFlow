@@ -71,6 +71,17 @@ fun WorkflowExecutionsSheet(
     onOpenStep: (stepId: String, runId: String) -> Unit = { _, _ -> },
     /** Tests the Step on the newest stored data. See [com.kaivoflow.feature.canvas.CanvasViewModel.testFromHere] for what is missing. */
     onTestFromHere: (stepId: String) -> Unit = {},
+    /** Lights the Run's Steps one by one on the canvas, in the order they ran. */
+    onReplay: (RunRecord) -> Unit = {},
+    /** Paints the Run's final state on the canvas without animation. */
+    onShowOnCanvas: (RunRecord) -> Unit = {},
+    /** n8n's "debug in editor": pin this Run's trigger output so the next manual Run reuses that exact event. */
+    onPinTrigger: (RunRecord) -> Unit = {},
+    onPinStep: (runId: String, stepRun: StepRun) -> Unit = { _, _ -> },
+    pinnedCount: Int = 0,
+    onUnpinAll: () -> Unit = {},
+    /** The full monitor: success rate, activity, slow and failing steps, grouped errors. */
+    onOpenMonitor: () -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -142,6 +153,54 @@ fun WorkflowExecutionsSheet(
                     onClick = onRunNow,
                     compact = true,
                 )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(KaivoShapes.chip)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.hairline, KaivoShapes.chip)
+                    .clickable(onClick = onOpenMonitor)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(KaivoIcons.icon("monitor"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Open monitor", style = androidx.compose.material3.MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                    Text("Success rate, activity, slow and failing steps, grouped errors", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                }
+                Icon(KaivoIcons.icon("chevronRight"), contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+            }
+
+            if (pinnedCount > 0) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(KaivoShapes.chip)
+                        .background(colors.royalGold.copy(alpha = 0.10f))
+                        .border(1.dp, colors.royalGold.copy(alpha = 0.35f), KaivoShapes.chip)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(KaivoIcons.icon("pushPin"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (pinnedCount == 1) "1 Step uses pinned data in manual Runs" else "$pinnedCount Steps use pinned data in manual Runs",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Unpin all",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                        color = colors.royalGold,
+                        modifier = Modifier.clip(CircleShape).clickable(onClick = onUnpinAll).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -227,6 +286,10 @@ fun WorkflowExecutionsSheet(
                             },
                             onOpenStep = onOpenStep,
                             onTestFromHere = onTestFromHere,
+                            onReplay = onReplay,
+                            onShowOnCanvas = onShowOnCanvas,
+                            onPinTrigger = onPinTrigger,
+                            onPinStep = onPinStep,
                         )
                     }
                 }
@@ -244,6 +307,10 @@ private fun ExecutionCard(
     onToggle: () -> Unit,
     onOpenStep: (stepId: String, runId: String) -> Unit,
     onTestFromHere: (stepId: String) -> Unit,
+    onReplay: (RunRecord) -> Unit,
+    onShowOnCanvas: (RunRecord) -> Unit,
+    onPinTrigger: (RunRecord) -> Unit,
+    onPinStep: (runId: String, stepRun: StepRun) -> Unit,
 ) {
     val colors = KaivoTheme.colors
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss • dd MMM", Locale.getDefault()) }
@@ -312,7 +379,7 @@ private fun ExecutionCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "${run.trigger} Trigger",
+                        "${run.trigger.replaceFirstChar { it.uppercase() }} trigger",
                         style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                         color = colors.inkPrimary,
                     )
@@ -328,7 +395,7 @@ private fun ExecutionCard(
             }
 
             Icon(
-                KaivoIcons.icon(if (isExpanded) "unfoldMore" else "unfoldMore"),
+                KaivoIcons.icon(if (isExpanded) "unfoldLess" else "unfoldMore"),
                 contentDescription = null,
                 tint = colors.inkMuted,
                 modifier = Modifier.size(18.dp),
@@ -352,6 +419,13 @@ private fun ExecutionCard(
                     .fillMaxWidth()
                     .padding(top = 10.dp)
             ) {
+                // Debug a past Run the n8n way: watch it again on the canvas, or reuse its input for the next manual Run.
+                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GoldButton(text = "Replay on canvas", icon = "play", onClick = { onReplay(run) }, compact = true)
+                    GhostButton("Show result", { onShowOnCanvas(run) }, icon = "visibility")
+                }
+                GhostButton("Pin this run's input for testing", { onPinTrigger(run) }, icon = "pushPin")
+                Spacer(Modifier.height(10.dp))
                 Text(
                     "Step Execution Snapshots (${run.stepRuns.size})",
                     style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
@@ -368,7 +442,13 @@ private fun ExecutionCard(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         run.stepRuns.forEach { stepRun ->
-                            StepRunSnapshotItem(stepRun = stepRun, runId = run.id, onOpenStep = onOpenStep, onTestFromHere = onTestFromHere)
+                            StepRunSnapshotItem(
+                                stepRun = stepRun,
+                                runId = run.id,
+                                onOpenStep = onOpenStep,
+                                onTestFromHere = onTestFromHere,
+                                onPin = { onPinStep(run.id, stepRun) },
+                            )
                         }
                     }
                 }
@@ -383,6 +463,7 @@ private fun StepRunSnapshotItem(
     runId: String,
     onOpenStep: (stepId: String, runId: String) -> Unit,
     onTestFromHere: (stepId: String) -> Unit,
+    onPin: () -> Unit,
 ) {
     val colors = KaivoTheme.colors
     val stepBadgeKind = when (stepRun.status) {
@@ -424,8 +505,11 @@ private fun StepRunSnapshotItem(
         }
         // The data itself is shown by the shared data panels in the read-only inspector; nothing is printed from a Map here.
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostButton("View input and output", { onOpenStep(stepRun.stepId, runId) }, icon = "table")
-            GhostButton("Test from here", { onTestFromHere(stepRun.stepId) }, icon = "play")
+            GhostButton("Data", { onOpenStep(stepRun.stepId, runId) }, icon = "table")
+            GhostButton("Test", { onTestFromHere(stepRun.stepId) }, icon = "play")
+            if (stepRun.status == StepRunStatus.Succeeded && stepRun.itemsOut > 0) {
+                GhostButton("Pin output", onPin, icon = "pushPin")
+            }
         }
     }
 }

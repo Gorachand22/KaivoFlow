@@ -72,6 +72,23 @@ object SparkSamples {
                 "timestamp" to now,
                 "executionId" to runId,
             )
+            "spark.subflow" -> (step.params["expectedFields"]?.toString().orEmpty())
+                .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                .associateWith { "sample $it" as Any? }
+                .ifEmpty { mapOf("message" to "Sample item from the calling Flow") } + mapOf("timestamp" to now, "executionId" to runId)
+            "spark.error" -> mapOf(
+                "flowId" to "sample-flow",
+                "flowName" to "Sample Flow",
+                "runId" to "sample-run",
+                "error" to "Sample failure: the server answered 500",
+                "failedStep" to "HTTP Request",
+                "failedStepId" to "sample-step",
+                "trigger" to "schedule",
+                "startedAt" to now,
+                "finishedAt" to now,
+                "timestamp" to now,
+                "executionId" to runId,
+            )
             "spark.boot" -> mapOf(
                 "event" to "boot_completed",
                 "reason" to "reboot",
@@ -86,7 +103,7 @@ object SparkSamples {
                 "timestamp" to now,
                 "executionId" to runId,
             )
-            else -> mapOf(
+            else -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.def(step.type)?.let { it.sample(step, now) + ("executionId" to runId) } ?: mapOf(
                 "timestamp" to now,
                 "executionId" to runId,
                 "trigger" to triggerKind,

@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +85,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -91,7 +94,25 @@ class ReliabilityViewModel @Inject constructor(
     private val fixes: FixLauncher,
     private val selfTest: SelfTestRunner,
     private val dump: ReliabilityDump,
+    private val flows: com.kaivoflow.core.data.FlowRepository,
+    private val runs: com.kaivoflow.core.data.RunRepository,
 ) : ViewModel() {
+    /** Run health per Flow (failing first): success rate, failures in a row, last error, error Flow set or not. */
+    val runHealth: StateFlow<com.kaivoflow.core.engine.reliability.RunHealthReport?> =
+        kotlinx.coroutines.flow.combine(flows.observeSummaries(), runs.observeRecent(RUN_SAMPLE)) { summaries, recent ->
+            val withErrorFlow = runCatching { flows.all().filter { it.settings.errorFlowId != null }.map { it.id }.toSet() }
+                .getOrDefault(emptySet())
+            com.kaivoflow.core.engine.reliability.RunHealth.report(
+                flows = summaries.map {
+                    com.kaivoflow.core.engine.reliability.RunHealthFlow(it.id, it.name, it.lifecycle.isLive, it.id in withErrorFlow)
+                },
+                runs = recent,
+                now = System.currentTimeMillis(),
+            )
+        }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), null)
+
+    private companion object { const val RUN_SAMPLE = 500 }
+
     private val _snapshot = MutableStateFlow<ReliabilitySnapshot?>(null)
     val snapshot: StateFlow<ReliabilitySnapshot?> = _snapshot.asStateFlow()
     private val _events = MutableStateFlow<List<ReliabilityEventEntity>>(emptyList())
@@ -131,7 +152,11 @@ class ReliabilityViewModel @Inject constructor(
 }
 
 @Composable
-fun ReliabilityCenterScreen(onBack: () -> Unit, viewModel: ReliabilityViewModel = hiltViewModel()) {
+fun ReliabilityCenterScreen(
+    onBack: () -> Unit,
+    onOpenFlow: (flowId: String) -> Unit = {},
+    viewModel: ReliabilityViewModel = hiltViewModel(),
+) {
     val colors = KaivoTheme.colors
     val context = LocalContext.current
     val snapshot by viewModel.snapshot.collectAsState()
@@ -148,19 +173,24 @@ fun ReliabilityCenterScreen(onBack: () -> Unit, viewModel: ReliabilityViewModel 
     }
     LaunchedEffect(Unit) { while (true) { viewModel.refresh(); delay(30_000) } }
 
-    Column(Modifier.fillMaxSize().background(colors.canvasVoid).verticalScroll(rememberScrollState()).padding(16.dp)) {
+    Column(
+        Modifier.fillMaxSize().background(colors.canvasVoid).statusBarsPadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
         Text("Reliability", style = MaterialTheme.typography.displayLarge, color = colors.inkPrimary)
         Spacer(Modifier.height(12.dp))
-        SegmentedPill(listOf("Health", "Event log"), tab, { tab = it })
+        SegmentedPill(listOf("Health", "Runs", "Event log"), tab, { tab = it })
         Spacer(Modifier.height(16.dp))
         val s = snapshot
         val policy = KaivoTheme.motionPolicy
-        // 0 = measuring, 1 = health, 2 = event log. Each view is its own Column so Crossfade does not stack siblings.
+        // 0 = measuring, 1 = health, 2 = event log, 3 = run health. Each view is its own Column so Crossfade does not stack siblings.
         val view = when {
+            tab == 1 -> 3
             s == null -> 0
             tab == 0 -> 1
             else -> 2
         }
+        val runHealth by viewModel.runHealth.collectAsState()
         Crossfade(
             targetState = view,
             animationSpec = tween(policy.ms(MotionTokenValues.STANDARD_MS)),
@@ -168,6 +198,7 @@ fun ReliabilityCenterScreen(onBack: () -> Unit, viewModel: ReliabilityViewModel 
         ) { current ->
             Column(Modifier.fillMaxWidth()) {
                 when {
+                    current == 3 -> RunHealthTab(runHealth, onOpenFlow)
                     s == null -> Text("Measuring…", color = colors.inkSecondary, style = MaterialTheme.typography.bodyMedium)
                     current == 1 -> HealthTab(s, selfTests, viewModel, context)
                     else -> EventsTab(events, viewModel)
@@ -331,6 +362,99 @@ private fun EventsTab(events: List<ReliabilityEventEntity>, vm: ReliabilityViewM
                 Text(fmtTime(e.at), style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
             }
             e.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary, modifier = Modifier.padding(top = 4.dp)) }
+        }
+    }
+}
+
+/** Run health: how each Flow's Runs are going, failing ones first, with the last error and a way in. */
+@Composable
+private fun RunHealthTab(report: com.kaivoflow.core.engine.reliability.RunHealthReport?, onOpenFlow: (String) -> Unit) {
+    val colors = KaivoTheme.colors
+    if (report == null) {
+        Text("Reading run history…", color = colors.inkSecondary, style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    val ringColor = when {
+        report.score >= 95 -> colors.statusSuccess
+        report.score >= 75 -> colors.statusWarning
+        else -> colors.statusError
+    }
+    Column(Modifier.fillMaxWidth().clip(KaivoShapes.stepCard).background(colors.surfaceCard).border(1.dp, colors.hairline, KaivoShapes.stepCard).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HealthRing(score = report.score, color = ringColor) {
+                AnimatedCounter(value = report.score, style = MaterialTheme.typography.displayLarge, color = colors.royalGold)
+            }
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text("Run success, last 24 hours", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(
+                    "${report.runs24h} runs · ${report.failures24h} failed · ${report.activeFlows} live Flows",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+                if (report.failing > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    StatusBadge(if (report.failing == 1) "1 Flow keeps failing" else "${report.failing} Flows keep failing", BadgeKind.Error)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    SectionHeader("Flows", subtitle = "Failing first. Tap one to open it.")
+    if (report.rows.isEmpty()) {
+        Text("No Flows yet.", color = colors.inkSecondary, style = MaterialTheme.typography.bodyMedium)
+    }
+    report.rows.forEach { row -> RunHealthCard(row, onOpenFlow) }
+    Spacer(Modifier.height(12.dp))
+    Text(
+        "Tip: give important Flows an error Flow (Flow info › \"If an automatic run fails\") and turn on Retry in a Step's Settings for flaky network calls.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.inkMuted,
+    )
+}
+
+@Composable
+private fun RunHealthCard(row: com.kaivoflow.core.engine.reliability.RunHealthRow, onOpenFlow: (String) -> Unit) {
+    val colors = KaivoTheme.colors
+    val kind = when (row.state) {
+        com.kaivoflow.core.engine.reliability.RunHealthState.Failing -> BadgeKind.Error
+        com.kaivoflow.core.engine.reliability.RunHealthState.Degraded -> BadgeKind.Warning
+        com.kaivoflow.core.engine.reliability.RunHealthState.Healthy -> BadgeKind.Success
+        else -> BadgeKind.Neutral
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .clip(KaivoShapes.stepCard)
+            .background(colors.surfaceCard)
+            .border(1.dp, if (kind == BadgeKind.Error) colors.statusError.copy(alpha = 0.5f) else colors.hairline, KaivoShapes.stepCard)
+            .clickable { onOpenFlow(row.flowId) }
+            .padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(row.name, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary, maxLines = 1, modifier = Modifier.weight(1f))
+            StatusBadge(row.state.label, kind)
+        }
+        Spacer(Modifier.height(4.dp))
+        val facts = buildList {
+            row.successRate?.let { add("${(it * 100).toInt()}% success") }
+            add(if (row.runs24h == 1) "1 run in 24h" else "${row.runs24h} runs in 24h")
+            if (row.failureStreak > 1) add("${row.failureStreak} failures in a row")
+            row.avgDurationMs?.let { add("avg ${if (it < 1000) "${it}ms" else "${it / 1000}s"}") }
+            row.lastRunAt?.let { add("last ${fmtTime(it)}") }
+        }
+        Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+        val failingNow = row.state == com.kaivoflow.core.engine.reliability.RunHealthState.Failing ||
+            row.state == com.kaivoflow.core.engine.reliability.RunHealthState.Degraded ||
+            row.lastStatus == com.kaivoflow.core.model.RunStatus.Failed
+        if (failingNow && !row.lastError.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(row.lastError!!, style = MaterialTheme.typography.bodySmall, color = colors.statusError, maxLines = 2)
+        }
+        if (failingNow && !row.hasErrorFlow) {
+            Spacer(Modifier.height(4.dp))
+            Text("No error Flow set: failures stay silent.", style = MaterialTheme.typography.labelSmall, color = colors.statusWarning)
         }
     }
 }

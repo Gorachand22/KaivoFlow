@@ -114,7 +114,8 @@ fun CanvasPreviewView(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                itemsIndexed(flow.steps, key = { _, step -> step.id }) { index, step ->
+                val ordered = com.kaivoflow.core.ai.flowedit.FlowchartLayout.runOrder(flow)
+                itemsIndexed(ordered, key = { _, step -> step.id }) { index, step ->
                     val isNewStep = baseFlow != null && baseFlow.steps.none { it.id == step.id }
                     val isModified = baseFlow != null && baseFlow.steps.any { it.id == step.id && it.params != step.params }
 
@@ -125,8 +126,11 @@ fun CanvasPreviewView(
                         isModified = isModified,
                     )
 
-                    if (index < flow.steps.lastIndex) {
+                    // A line only where a real connection exists.
+                    if (index < ordered.lastIndex && com.kaivoflow.core.ai.flowedit.FlowchartLayout.connects(flow, step.id, ordered[index + 1].id)) {
                         CanvasConnectionLine()
+                    } else if (index < ordered.lastIndex) {
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }

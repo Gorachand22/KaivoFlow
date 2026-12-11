@@ -21,11 +21,13 @@ object TriggerSpecs {
     const val WIFI = "spark.wifi"
     const val HEADSET = "spark.headset"
     const val BOOT = "spark.boot"
+    const val CALLED_BY_FLOW = "spark.subflow"
+    const val FLOW_FAILED = "spark.error"
 
     val all = listOf(
         MANUAL, SCHEDULE, WEBHOOK, NOTIFICATION, SMS, SHARE, BATTERY_LOW,
-        GEOFENCE, BLUETOOTH, WIFI, HEADSET, BOOT,
-    )
+        GEOFENCE, BLUETOOTH, WIFI, HEADSET, BOOT, CALLED_BY_FLOW, FLOW_FAILED,
+    ) + com.kaivoflow.core.engine.alwayson.PhoneEventSparks.all.map { it.id }
 
     val timeZones = listOf("Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Europe/London", "America/New_York", "UTC")
 }

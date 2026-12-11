@@ -29,7 +29,8 @@ interface AgentRepository {
 class AgentRepositoryImpl(
     private val store: AgentFileStore,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val starter: () -> CustomAgent = ::starterAgent,
+    /** A sample agent written on a first start; none by default (people start from a blank agent or Ask AI). */
+    private val starter: (() -> CustomAgent)? = null,
     private val log: (String) -> Unit = {},
 ) : AgentRepository {
     private val mutex = Mutex()
@@ -46,8 +47,9 @@ class AgentRepositoryImpl(
                 quarantined = report.quarantined
                 report.quarantined.forEach { log("agent file quarantined: $it") }
                 var list = report.agents
-                if (list.isEmpty() && !report.hadAnyFile && !store.seeded()) {
-                    val s = starter()
+                val make = starter
+                if (make != null && list.isEmpty() && !report.hadAnyFile && !store.seeded()) {
+                    val s = make()
                     runCatching { store.write(s); store.markSeeded(); list = listOf(s) }
                 } else if (!store.seeded()) {
                     runCatching { store.markSeeded() }

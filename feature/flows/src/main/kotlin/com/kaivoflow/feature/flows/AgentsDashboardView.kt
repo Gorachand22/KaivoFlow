@@ -358,9 +358,9 @@ fun AgentCardItem(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Execution History", color = colors.inkPrimary) },
+                            text = { Text("Monitor & runs", color = colors.inkPrimary) },
                             leadingIcon = {
-                                Icon(KaivoIcons.icon("history"), null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
+                                Icon(KaivoIcons.icon("monitor"), null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 showMenu = false
@@ -463,7 +463,7 @@ fun AgentCardItem(
                 Row(
                     modifier = Modifier
                         .clip(KaivoShapes.chip)
-                        .background(colors.canvasVoid)
+                        .background(colors.surfaceElevated.copy(alpha = 0.55f))
                         .border(1.dp, colors.hairline, KaivoShapes.chip)
                         .clickable { onViewHistory() }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -477,7 +477,7 @@ fun AgentCardItem(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        "${agent.sessions.size} runs",
+                        "${agent.sessions.size} run${if (agent.sessions.size == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkSecondary,
                     )

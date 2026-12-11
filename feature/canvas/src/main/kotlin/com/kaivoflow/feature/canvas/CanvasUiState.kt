@@ -44,6 +44,10 @@ data class StepNodeUiModel(
     val paramSummary: String = "",
     val branchLabels: ImmutableList<String> = persistentListOf(),
     val outputPorts: Int = 1,
+    /** Why the last Run or test of this Step failed, shown on the card next to "Fix with AI". */
+    val errorMessage: String? = null,
+    /** Pinned data replaces this Step's output in manual Runs (n8n's pin data). */
+    val isPinned: Boolean = false,
 )
 
 @Immutable
@@ -59,9 +63,6 @@ data class StreamEdgeUiModel(
     val isComplete: Boolean = false,
     val isDimmed: Boolean = false,
 )
-
-@Immutable
-data class LiveStreamPulse(val streamId: String, val startedAt: Long)
 
 @Immutable
 data class RunUiState(
@@ -128,6 +129,11 @@ data class CanvasUiState(
     val isExecutionsOpen: Boolean = false,
     val flowRuns: ImmutableList<RunRecord> = persistentListOf(),
     val selectedRunDetails: RunRecord? = null,
+    /** Set while the canvas shows a past Run (static or replaying); the run banner offers to go back to live. */
+    val replayingRun: RunRecord? = null,
+    val isReplayAnimating: Boolean = false,
+    /** n8n's error workflow for this Flow; null when none is set. */
+    val errorFlowId: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
 ) {
@@ -159,7 +165,7 @@ object StepSummaries {
             "app.telegram" -> param("chatId").ifBlank { "Choose a chat" }
             "app.google_sheets" -> param("range").ifBlank { "Pick a range" }
             "app.notion" -> param("databaseId").ifBlank { "Pick a database" }
-            "ai.chat", "ai.extract", "ai.classify" -> param("model").ifBlank { "Choose a model" }
+            "ai.chat", "ai.extract", "ai.classify", "ai.basic_chain", "ai.summarize", "ai.sentiment", "ai.text_classifier", "ai.info_extractor", "ai.vision", "ai.transcribe", "ai.image_generate", "ai.knowledge_answer" -> param("model").ifBlank { "Choose a model" }
             "spark.schedule" -> when (param("frequency")) {
                 "minutes" -> "Every ${param("interval").ifBlank { "15" }} minutes"
                 "hourly" -> "Every hour"

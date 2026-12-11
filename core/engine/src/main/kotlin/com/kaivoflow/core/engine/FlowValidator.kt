@@ -122,8 +122,41 @@ class FlowValidator(private val registry: NodeRegistry) {
             }
         }
 
+        // n8n's rule: a switched-off Step passes its input through unchanged. A Step that reads such a Step's data with
+        // $step("Name") then gets that input, not the fields the switched-off Step would have added: say so up front.
+        val disabledNames = flow.steps.filter { it.disabled && !it.isTrigger }.associateBy { it.name }
+        if (disabledNames.isNotEmpty()) {
+            flow.steps.filter { !it.disabled }.forEach { step ->
+                val used = referencedStepNames(step.params).filter { it in disabledNames }
+                used.forEach { name ->
+                    issues += validationWarning(
+                        "uses_disabled_step",
+                        "\"${step.name}\" reads data from \"$name\", which is switched off. While it is off it only passes its input on, so fields it would add are missing.",
+                        step.id,
+                    )
+                }
+            }
+        }
+
         return ValidationReport(issues)
     }
+
+    /** Step names used as $step("Name") (or the n8n forms $('Name') and $node["Name"]) anywhere in [params]. */
+    internal fun referencedStepNames(params: Map<String, Any?>): Set<String> {
+        val out = LinkedHashSet<String>()
+        fun scan(v: Any?) {
+            when (v) {
+                is String -> if (v.contains('$')) STEP_REF.findAll(v).forEach { m -> m.groups.drop(1).firstNotNullOfOrNull { it?.value }?.let(out::add) }
+                is Map<*, *> -> v.values.forEach(::scan)
+                is Iterable<*> -> v.forEach(::scan)
+                else -> Unit
+            }
+        }
+        params.values.forEach(::scan)
+        return out
+    }
+
+    private val STEP_REF = Regex("\\$(?:step|)\\(\\s*[\"']([^\"']+)[\"']\\s*\\)|\\${'$'}node\\[\\s*[\"']([^\"']+)[\"']\\s*]")
 
     private fun reachableFrom(roots: Set<String>, flow: Flow): Set<String> {
         val visited = mutableSetOf<String>()

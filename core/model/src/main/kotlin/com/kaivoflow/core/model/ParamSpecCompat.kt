@@ -17,7 +17,8 @@ fun ParamSpec.toDef(): ParamDef {
         ParamType.Json -> ParamKind.Json()
         ParamType.Expression -> ParamKind.Text(multiline = true)
         ParamType.Url -> ParamKind.Text(format = TextFormat.Url)
-        ParamType.Secret -> ParamKind.Secret
+        // A "credential" field holds a vault id read with ctx.credentials: it gets the vault picker, never a raw text box.
+        ParamType.Secret -> if (key == "credential" || key.endsWith("Credential")) ParamKind.CredentialPick() else ParamKind.Secret
         ParamType.KeyValue -> ParamKind.KeyValueList
         ParamType.Code -> ParamKind.Code(CodeLanguage.Plain)
     }

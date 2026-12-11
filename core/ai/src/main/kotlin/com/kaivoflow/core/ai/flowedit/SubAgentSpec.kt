@@ -34,6 +34,8 @@ data class SubAgentOutcome(
     val editsApplied: Int = 0,
     /** Error message if the delegation failed. */
     val error: String? = null,
+    /** The exact draft after the worker finished, so the coordinator sees what really changed. */
+    val draftReport: String? = null,
 ) {
     fun formatForParent(): String = buildString {
         appendLine("=== Subagent Delegation Result ===")
@@ -46,6 +48,10 @@ data class SubAgentOutcome(
             appendLine("Draft Edits Applied: $editsApplied")
         }
         appendLine("Summary:")
-        append(answer.take(800).trim())
+        appendLine(answer.take(1500).trim())
+        if (draftReport != null) {
+            appendLine()
+            append(draftReport)
+        }
     }
 }

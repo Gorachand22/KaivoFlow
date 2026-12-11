@@ -47,6 +47,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -91,6 +92,11 @@ class CanvasViewModel @Inject constructor(
     private var lastParamEdit: Pair<String, Long>? = null
 
     private val _promptEvents = Channel<String>(Channel.BUFFERED)
+
+    private companion object {
+        const val REPLAY_STEP_MS = 420L
+        const val REPLAY_GAP_MS = 120L
+    }
     private var flow: Flow = Flow(id = flowId, name = "Flow")
 
     /**
@@ -139,8 +145,10 @@ class CanvasViewModel @Inject constructor(
                 if (loaded.steps.any { it.x != 0f || it.y != 0f }) {
                     _state.update { it.copy(layoutMode = LayoutMode.Freeform) }
                 }
+                baseline = snapshot()
                 refreshValidation()
                 syncState()
+                refreshPins()
             }
         }
         viewModelScope.launch {
@@ -283,6 +291,8 @@ class CanvasViewModel @Inject constructor(
         _inspectorSession.value?.close()
         _inspectorSession.value = null
         _state.update { it.copy(inspector = null) }
+        // The inspector can pin or unpin; keep the cards' Pinned badges true.
+        viewModelScope.launch { refreshPins() }
     }
 
     /** Sets one parameter from the inspector; `null` removes it. Typing in one field is one undo step (800 ms window). */
@@ -314,6 +324,7 @@ class CanvasViewModel @Inject constructor(
                             status = if (stepRun.status == StepRunStatus.Failed) StepRunStatus.Failed else StepRunStatus.Succeeded,
                             itemCount = stepRun.itemsOut,
                             latencyMs = stepRun.durationMs,
+                            errorMessage = stepRun.error.takeIf { stepRun.status == StepRunStatus.Failed },
                         )
                     } else s
                 }.toImmutableList(),
@@ -340,6 +351,53 @@ class CanvasViewModel @Inject constructor(
         commit()
         closeInspector()
         _state.update { it.copy(selectedStepId = null) }
+    }
+
+    /** The person's other saved Flows, for the "Run another Flow" picker. */
+    val otherFlows: kotlinx.coroutines.flow.StateFlow<List<com.kaivoflow.core.model.ParamOption>> =
+        flowRepository.observeSummaries()
+            .let { src ->
+                kotlinx.coroutines.flow.flow {
+                    src.collect { list -> emit(list.filter { it.id != flowId }.map { com.kaivoflow.core.model.ParamOption(it.id, it.name.ifBlank { "Untitled Flow" }) }) }
+                }
+            }
+            .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * Moves one Step into a new Flow of its own and calls it from here (n8n's "Convert node to sub-workflow"). The new Flow
+     * starts with "When called by another Flow", runs the Step, and its result comes back through "Run another Flow", which
+     * takes the Step's place with the same connections in and out.
+     */
+    fun convertToSubflow(stepId: String) {
+        val step = flow.step(stepId) ?: return
+        if (step.isTrigger) { toast("A trigger cannot become a sub-workflow.", LogLevel.Warn); return }
+        val childId = UUID.randomUUID().toString()
+        val triggerId = "step_" + UUID.randomUUID().toString().take(6)
+        val now = System.currentTimeMillis()
+        val child = com.kaivoflow.core.model.Flow(
+            id = childId,
+            name = "${step.name} (sub-workflow)",
+            steps = kotlinx.collections.immutable.persistentListOf(
+                com.kaivoflow.core.model.StepNode(id = triggerId, type = "spark.subflow", name = "When called by another Flow", x = step.x, y = 0f),
+                step.copy(x = step.x, y = 180f),
+            ),
+            streams = kotlinx.collections.immutable.persistentListOf(
+                com.kaivoflow.core.model.StreamEdge(id = "stream_" + UUID.randomUUID().toString().take(6), fromStepId = triggerId, toStepId = step.id),
+            ),
+            createdAt = now,
+            updatedAt = now,
+        )
+        val caller = step.copy(
+            type = "flow.subflow",
+            name = uniqueName("Run ${step.name}"),
+            params = kotlinx.collections.immutable.persistentMapOf<String, Any?>("flowId" to childId, "mode" to "all", "includeInput" to true),
+        )
+        viewModelScope.launch {
+            flowRepository.save(child)
+            flow = flow.withStep(caller)
+            commit()
+            toast("\"${step.name}\" now lives in its own Flow and is called from here.", LogLevel.Info)
+        }
     }
 
     fun duplicateStep(stepId: String) {
@@ -419,7 +477,6 @@ class CanvasViewModel @Inject constructor(
 
     fun moveStep(stepId: String, x: Float, y: Float) {
         val step = flow.step(stepId) ?: return
-        pushSnapshot()
         if (_state.value.layoutMode == LayoutMode.GuidedPath) {
             val declaredPorts = flow.steps.associate { s ->
                 s.id to (registry.spec(s.type)?.outputs ?: 1)
@@ -439,6 +496,7 @@ class CanvasViewModel @Inject constructor(
         } else {
             flow = flow.withStep(step.copy(x = x, y = y))
         }
+        recordUndo()
         scheduleSave()
         syncState()
     }
@@ -474,6 +532,7 @@ class CanvasViewModel @Inject constructor(
 
     fun run() {
         if (runJob?.isActive == true) return
+        stopReplay(resetCards = true)
         val report = refreshValidation()
         if (!report.isValid) {
             toast(report.blocking.first().message, LogLevel.Error)
@@ -524,7 +583,7 @@ class CanvasViewModel @Inject constructor(
                     current.copy(
                         run = current.run.copy(currentStepId = event.stepId),
                         steps = current.steps.map { step ->
-                            if (step.id == event.stepId) step.copy(status = StepRunStatus.Running) else step
+                            if (step.id == event.stepId) step.copy(status = StepRunStatus.Running, errorMessage = null) else step
                         }.toImmutableList(),
                     )
                 }
@@ -560,7 +619,7 @@ class CanvasViewModel @Inject constructor(
                     current.copy(
                         run = current.run.copy(failedStepId = event.stepId),
                         steps = current.steps.map { step ->
-                            if (step.id == event.stepId) step.copy(status = StepRunStatus.Failed) else step
+                            if (step.id == event.stepId) step.copy(status = StepRunStatus.Failed, errorMessage = event.message) else step
                         }.toImmutableList(),
                     )
                 }
@@ -592,19 +651,199 @@ class CanvasViewModel @Inject constructor(
         }
     }
 
+    // ------------------------------------------------------------------ past Runs on the canvas, pins, error Flow, AI fix
+
+    private var pinnedIds: Set<String> = emptySet()
+    private var replayJob: Job? = null
+
+    private suspend fun refreshPins() {
+        pinnedIds = runCatching { pinStore.pinsOf(flowId).keys }.getOrDefault(emptySet())
+        syncState()
+    }
+
+    /**
+     * Shows a stored Run on the canvas (n8n's "debug in editor"): every card gets that Run's status, item count, time and error.
+     * With [animate] the Steps light up one by one in the order they ran, so the person can watch where the items went.
+     */
+    fun showRunOnCanvas(run: RunRecord, animate: Boolean) {
+        if (runJob?.isActive == true) return
+        replayJob?.cancel()
+        closeExecutions()
+        // The last execution of each Step is what its card shows (loops run a Step more than once).
+        val ordered = run.stepRuns.sortedBy { it.startedAt }
+        val last = ordered.associateBy { it.stepId }
+        fun cards(upTo: Set<String>?, runningId: String?) = _state.value.steps.map { card ->
+            val sr = last[card.id]
+            when {
+                card.id == runningId -> card.copy(status = StepRunStatus.Running, errorMessage = null)
+                sr == null || (upTo != null && card.id !in upTo) ->
+                    card.copy(status = StepRunStatus.Pending, itemCount = null, latencyMs = null, errorMessage = null)
+                else -> card.copy(
+                    status = sr.status,
+                    itemCount = sr.itemsOut,
+                    latencyMs = sr.durationMs,
+                    attempts = sr.attempts,
+                    errorMessage = sr.error.takeIf { sr.status == StepRunStatus.Failed },
+                )
+            }
+        }.toImmutableList()
+        fun streamsInto(ids: Set<String>) =
+            flow.streams.filter { it.toStepId in ids && it.fromStepId in ids }.map { it.id }.toImmutableList()
+        val finalRun = RunUiState(
+            runId = run.id,
+            status = run.status,
+            startedAt = run.startedAt,
+            finishedAt = run.finishedAt,
+            totalSteps = flow.steps.size,
+            completedSteps = last.values.count { it.status == StepRunStatus.Succeeded || it.status == StepRunStatus.Frozen },
+            failedStepId = ordered.lastOrNull { it.status == StepRunStatus.Failed }?.stepId,
+            errorMessage = run.error,
+            completedStreamIds = streamsInto(last.keys),
+        )
+        if (!animate) {
+            _state.update { it.copy(steps = cards(null, null), run = finalRun, replayingRun = run, isReplayAnimating = false) }
+            return
+        }
+        replayJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    steps = cards(emptySet(), null),
+                    run = RunUiState(runId = run.id, status = RunStatus.Running, startedAt = run.startedAt, totalSteps = flow.steps.size),
+                    replayingRun = run,
+                    isReplayAnimating = true,
+                )
+            }
+            val done = LinkedHashSet<String>()
+            for (sr in ordered) {
+                if (sr.stepId in done) continue
+                val feeding = flow.incoming(sr.stepId).map { s -> s.id }.toImmutableList()
+                _state.update {
+                    it.copy(
+                        steps = cards(done, sr.stepId),
+                        run = it.run.copy(currentStepId = sr.stepId, activeStreamIds = feeding, completedStreamIds = streamsInto(done)),
+                    )
+                }
+                kotlinx.coroutines.delay(REPLAY_STEP_MS)
+                done += sr.stepId
+                _state.update {
+                    it.copy(steps = cards(done, null), run = it.run.copy(completedSteps = done.size, activeStreamIds = persistentListOf()))
+                }
+                kotlinx.coroutines.delay(REPLAY_GAP_MS)
+            }
+            _state.update { it.copy(steps = cards(null, null), run = finalRun, isReplayAnimating = false) }
+        }
+    }
+
+    /** Leaves the past-Run view; with [resetCards] the cards go back to their idle look. */
+    fun stopReplay(resetCards: Boolean = true) {
+        replayJob?.cancel()
+        replayJob = null
+        if (_state.value.replayingRun == null) return
+        _state.update { current ->
+            current.copy(
+                replayingRun = null,
+                isReplayAnimating = false,
+                run = if (resetCards) RunUiState() else current.run,
+                steps = if (resetCards) {
+                    current.steps.map {
+                        it.copy(status = StepRunStatus.Pending, itemCount = null, latencyMs = null, errorMessage = null, attempts = 1)
+                    }.toImmutableList()
+                } else current.steps,
+            )
+        }
+    }
+
+    /**
+     * n8n's "debug in editor": pins the trigger output of a past Run, so the next manual Run replays exactly that event while
+     * every other Step runs live on the current setup.
+     */
+    fun pinTriggerDataFromRun(run: RunRecord) {
+        val triggerRuns = run.stepRuns.filter { sr -> flow.step(sr.stepId)?.isTrigger == true && sr.status == StepRunStatus.Succeeded }
+        if (triggerRuns.isEmpty()) {
+            toast("That Run has no trigger data to pin.", LogLevel.Warn)
+            return
+        }
+        viewModelScope.launch { pinFromRun(run.id, triggerRuns, "the trigger data") }
+    }
+
+    /** Pins one Step's output from a past Run. */
+    fun pinStepFromRun(runId: String, stepRun: com.kaivoflow.core.model.StepRun) {
+        viewModelScope.launch { pinFromRun(runId, listOf(stepRun), "the output of \"${stepRun.stepName}\"") }
+    }
+
+    private suspend fun pinFromRun(runId: String, stepRuns: List<com.kaivoflow.core.model.StepRun>, what: String) {
+        var pinned = 0
+        var problem: String? = null
+        for (sr in stepRuns) {
+            val port = sr.portCounts.entries.filter { it.value > 0 }.minByOrNull { it.key }?.key ?: 0
+            val key = com.kaivoflow.core.engine.stepdata.StepExecutionKey(runId, sr.stepId, sr.runIndex)
+            when (val r = pinStore.pinFromExecution(flowId, key, port)) {
+                is com.kaivoflow.core.engine.stepdata.PinResult.Ok -> pinned++
+                is com.kaivoflow.core.engine.stepdata.PinResult.Truncated -> problem = "That Run kept only part of its data, so it cannot be pinned safely."
+                is com.kaivoflow.core.engine.stepdata.PinResult.TooLarge -> problem = "That data is too large to pin."
+                is com.kaivoflow.core.engine.stepdata.PinResult.Invalid -> problem = r.message
+            }
+        }
+        refreshPins()
+        if (pinned > 0) toast("Pinned $what. Manual Runs reuse it until you unpin.")
+        else toast(problem ?: "Nothing was pinned.", LogLevel.Warn)
+    }
+
+    /** Removes every pin of this Flow. */
+    fun unpinAll() {
+        viewModelScope.launch {
+            pinnedIds.forEach { runCatching { pinStore.unpin(flowId, it) } }
+            refreshPins()
+            toast("All pins removed. Manual Runs use live data again.")
+        }
+    }
+
+    /** Chooses (or clears) the Flow that runs when an automatic Run of this Flow fails. */
+    fun setErrorFlow(errorFlowId: String?) {
+        if (errorFlowId == flow.id) return
+        flow = flow.copy(settings = flow.settings.copy(errorFlowId = errorFlowId))
+        commit(pushUndo = false)
+    }
+
+    /**
+     * The request "Fix with AI" sends: the failing Step, its type, its error and the rule to change only what is broken.
+     * Ask AI already reads the Flow and its last Run, so the prompt stays short and specific.
+     */
+    fun fixWithAiPrompt(stepId: String): String? {
+        val step = flow.step(stepId) ?: return null
+        val error = _state.value.steps.firstOrNull { it.id == stepId }?.errorMessage ?: "it failed in the last Run"
+        return buildString {
+            append("The Step \"").append(step.name).append("\" (").append(step.type).append(") failed: ")
+            append(error.take(600).trimEnd('.')).append(". ")
+            append("Find the real cause from the last Run's data, fix only this Step or its input, test it, and tell me what you changed.")
+        }
+    }
+
     // ------------------------------------------------------------------ persistence
 
-    private fun pushSnapshot() {
-        if (undoStack.size >= 30) undoStack.removeFirst()
-        undoStack.addLast(CanvasSnapshot(flow.steps, flow.streams, flow.notes, flow.groups))
-        redoStack.clear()
-        _state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false) }
+    /** The canvas as of the last commit (or load): the state an undo goes back to. */
+    private var baseline: CanvasSnapshot? = null
+
+    private fun snapshot() = CanvasSnapshot(flow.steps, flow.streams, flow.notes, flow.groups)
+
+    /**
+     * Records the state BEFORE the edit just made as one undo step. Saving the state after the edit (as this used to do)
+     * made Undo restore what was already on screen, so every undo lagged one edit behind.
+     */
+    private fun recordUndo() {
+        val before = baseline
+        val now = snapshot()
+        if (before != null && before != now) {
+            if (undoStack.size >= 30) undoStack.removeFirst()
+            undoStack.addLast(before)
+            redoStack.clear()
+            _state.update { it.copy(canUndo = true, canRedo = false) }
+        }
+        baseline = now
     }
 
     private fun commit(pushUndo: Boolean = true) {
-        if (pushUndo) {
-            pushSnapshot()
-        }
+        if (pushUndo) recordUndo() else baseline = snapshot()
         refreshValidation()
         syncState()
         scheduleSave()
@@ -759,8 +998,8 @@ class CanvasViewModel @Inject constructor(
 
     fun moveStickyNote(noteId: String, x: Float, y: Float) {
         val note = flow.notes.firstOrNull { it.id == noteId } ?: return
-        pushSnapshot()
         flow = flow.withNote(note.copy(x = x, y = y))
+        recordUndo()
         scheduleSave()
         syncState()
     }
@@ -850,6 +1089,8 @@ class CanvasViewModel @Inject constructor(
                 paramSummary = StepSummaries.summarize(spec, step.params),
                 branchLabels = spec?.outputLabels ?: persistentListOf(),
                 outputPorts = spec?.outputs ?: 1,
+                errorMessage = previous?.errorMessage,
+                isPinned = step.id in pinnedIds,
             )
         }.toImmutableList()
 
@@ -876,6 +1117,7 @@ class CanvasViewModel @Inject constructor(
                 groups = flow.groups,
                 notes = flow.notes,
                 isActive = flow.isActive,
+                errorFlowId = flow.settings.errorFlowId,
                 vars = resolvedVars(),
                 inspector = it.inspector?.let { ins -> flow.step(ins.stepId)?.let { n -> ins.copy(node = n) } },
                 positions = flow.steps.associate { it.id to (it.x to it.y) }.toImmutableMap(),
@@ -968,7 +1210,7 @@ object PromptToFlow {
         }
         if (text.contains("summar") || text.contains("summarise") || text.contains("summarize") || text.contains("extract")) {
             add(
-                "ai.chat",
+                "ai.basic_chain",
                 if (text.contains("extract")) "Extract fields" else "Summarise",
                 mapOf(
                     "provider" to "openai",

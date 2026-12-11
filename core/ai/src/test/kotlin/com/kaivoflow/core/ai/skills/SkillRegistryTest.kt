@@ -61,6 +61,6 @@ class SkillRegistryTest {
 
         val res = loadTool.execute(mapOf("skillId" to "debugging-executions"))
         assertFalse(res.isError)
-        assertTrue(res.text.contains("Evidence-First Principle"))
+        assertTrue(res.text.contains("Evidence first"))
     }
 }

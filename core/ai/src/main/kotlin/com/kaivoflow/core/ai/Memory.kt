@@ -53,6 +53,6 @@ class WindowMemory(
 
     private fun window(all: List<ChatMessage>): List<ChatMessage> {
         val tail = all.filter { it.role != Role.Tool }.takeLast(maxMessages)
-        return tail.dropWhile { it.role != Role.User && !it.text.contains("Previous Conversation Summary") && !it.text.contains("[Conversation Summary") }
+        return tail.dropWhile { it.role != Role.User && !ConversationCompactor.isSummary(it.text) }
     }
 }

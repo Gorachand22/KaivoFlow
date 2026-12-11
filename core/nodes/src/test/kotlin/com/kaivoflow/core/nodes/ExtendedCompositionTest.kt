@@ -127,7 +127,7 @@ class ExtendedCompositionTest {
     fun `catalog registers the new composition steps exactly once`() {
         val ids = NodeCatalog.executors().map { it.spec.id }
         assertEquals(ids.size, ids.distinct().size)
-        assertTrue(ids.size in 60..87)
+        assertTrue(ids.size.toString(), ids.size in 60..200)
         assertTrue(ids.contains("flow.subflow"))
         assertTrue(ids.contains("data.dedupe"))
         assertTrue(ids.contains("net.http"))

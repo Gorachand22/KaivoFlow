@@ -35,9 +35,15 @@ include(":core:data")
 include(":core:network")
 include(":core:nodes")
 include(":core:work")
+// Integrated browser: pure-Kotlin rules (no Android), kept apart so it can never touch the engine
+include(":core:browser")
+// Android RPA (Power Automate Desktop–style): pure-Kotlin engine, kept apart from the Flow engine and the browser
+include(":core:rpa")
 
 // Features
 include(":feature:canvas")
 include(":feature:flows")
 include(":feature:settings")
 include(":feature:permissions")
+include(":feature:browser")
+include(":feature:rpa")

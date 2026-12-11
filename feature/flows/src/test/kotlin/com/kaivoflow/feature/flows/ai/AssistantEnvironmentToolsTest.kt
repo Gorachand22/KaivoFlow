@@ -283,11 +283,11 @@ class AssistantEnvironmentToolsTest {
         val loadResult = loadTool.execute(mapOf("skillId" to "workflow-builder"))
         assertFalse(loadResult.isError)
         assertTrue(loadResult.text.contains("Loaded skill 'Workflow Builder'"))
-        assertTrue(loadResult.text.contains("Workflows start with exactly one event trigger"))
+        assertTrue(loadResult.text.contains("exactly ONE Trigger"))
 
         val exprSkill = loadTool.execute(mapOf("skillId" to "expression-syntax"))
         assertFalse(exprSkill.isError)
-        assertTrue(exprSkill.text.contains("Expression Syntax Rules"))
+        assertTrue(exprSkill.text.contains("Expressions go inside double braces"))
         assertTrue(exprSkill.text.contains("\$json"))
     }
 
@@ -411,8 +411,8 @@ class AssistantEnvironmentToolsTest {
         val tool = tools(draft = draft).first { it.name == "test_step" }
         val result = tool.execute(mapOf("step" to "del1"))
         assertFalse(result.isError)
-        assertTrue(result.text.contains("Simulated in Sandbox"))
-        assertTrue(result.text.contains("Destructive operation intercepted"))
-        assertTrue(result.text.contains("deleted=true"))
+        // never run for real in a test: the report says it was simulated and what it would have done
+        assertTrue(result.text.contains("simulated"))
+        assertTrue(result.text.contains("action=delete") && result.text.contains("table=Subscribers"))
     }
 }

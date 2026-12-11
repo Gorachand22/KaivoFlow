@@ -104,8 +104,6 @@ object FormModelBuilder {
     fun startsWith(path: ParamPath, prefix: ParamPath): Boolean =
         path.segments.size >= prefix.segments.size && path.segments.subList(0, prefix.segments.size) == prefix.segments
 
-    fun errorCount(issues: List<ParamIssue>): Int = issues.count { it.severity == ParamSeverity.Error }
-
     /** Children that make a Collection's "Add field" list: declared optional children not yet present. */
     fun addableOptional(kind: ParamKind.Collection, present: Map<String, Any?>): List<ParamDef> =
         kind.optional.filter { !present.containsKey(it.key) }

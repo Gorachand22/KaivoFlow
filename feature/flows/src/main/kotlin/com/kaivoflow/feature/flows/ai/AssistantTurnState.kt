@@ -174,15 +174,21 @@ object AssistantTurnReducer {
                 subAgentId = e.subAgentId,
                 subAgentRole = role,
                 subAgentStatus = "Running",
+                subTaskName = e.taskName,
             )
-            addStep(s, step).copy(activity = "Specialist $role is working on ${e.taskName}...")
+            addStep(s, step).copy(activity = "$role started: ${e.taskName}")
         }
 
         is AgentEvent.SubAgentProgress -> {
-            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
+            // Parallel workers of the same kind are told apart by their task name.
+            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.subTaskName == e.taskName && it.running }
+                ?: s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
             if (step != null) {
                 updateStep(s, step.id) {
-                    it.copy(subAgentStatus = e.activity)
+                    it.copy(
+                        subAgentStatus = if (e.phase == com.kaivoflow.core.ai.SubAgentPhase.Thought) "Thinking" else e.activity,
+                        subLog = appendSubLog(it.subLog, e),
+                    )
                 }.copy(activity = "${step.subAgentRole ?: e.subAgentId}: ${e.activity}")
             } else {
                 s.copy(activity = "${e.subAgentId}: ${e.activity}")
@@ -191,7 +197,8 @@ object AssistantTurnReducer {
 
         is AgentEvent.SubAgentCompleted -> {
             val role = subAgentRoleTitle(e.subAgentId)
-            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
+            val step = s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.subTaskName == e.taskName && it.running }
+                ?: s.steps.lastOrNull { it.subAgentId == e.subAgentId && it.running }
                 ?: s.steps.lastOrNull { it.subAgentId == e.subAgentId }
             val isSuccess = e.status == "completed"
             val statusSummary = if (isSuccess) "Completed (${e.editsApplied} edit(s) applied)" else "Failed: ${e.error}"
@@ -212,6 +219,8 @@ object AssistantTurnReducer {
                         durationMs = e.durationMs,
                         subAgentStatus = statusSummary,
                         resultJson = resultSummary,
+                        // A worker that ended (or was cut) leaves no line spinning.
+                        subLog = it.subLog.map { entry -> if (entry.running) entry.copy(running = false, ok = isSuccess) else entry },
                     )
                 }.copy(
                     activity = if (isSuccess) "$role finished in ${e.durationMs}ms" else "$role failed",
@@ -362,6 +371,32 @@ object AssistantTurnReducer {
     }
 
     // ---- helpers ----
+
+    /** Adds one worker event to its timeline: a tool line opens and then closes in place, a thought is its own line. */
+    internal fun appendSubLog(log: List<SubAgentLogEntry>, e: AgentEvent.SubAgentProgress): List<SubAgentLogEntry> {
+        val next = when (e.phase) {
+            com.kaivoflow.core.ai.SubAgentPhase.ToolStarted ->
+                log + SubAgentLogEntry(nextSubId(log), SubAgentLogEntry.Kind.Tool, e.toolName ?: e.activity, running = true)
+            com.kaivoflow.core.ai.SubAgentPhase.ToolOk, com.kaivoflow.core.ai.SubAgentPhase.ToolFailed -> {
+                val ok = e.phase == com.kaivoflow.core.ai.SubAgentPhase.ToolOk
+                val open = log.indexOfLast { it.kind == SubAgentLogEntry.Kind.Tool && it.running && it.label == e.toolName }
+                if (open >= 0) {
+                    log.mapIndexed { i, entry -> if (i == open) entry.copy(running = false, ok = ok, durationMs = e.durationMs, detail = e.text) else entry }
+                } else {
+                    log + SubAgentLogEntry(nextSubId(log), SubAgentLogEntry.Kind.Tool, e.toolName ?: e.activity, ok = ok, durationMs = e.durationMs, detail = e.text)
+                }
+            }
+            com.kaivoflow.core.ai.SubAgentPhase.Thought ->
+                log + SubAgentLogEntry(nextSubId(log), SubAgentLogEntry.Kind.Thought, e.text ?: e.activity)
+            com.kaivoflow.core.ai.SubAgentPhase.Activity -> log
+        }
+        return next.takeLast(MAX_SUB_LOG)
+    }
+
+    private const val MAX_SUB_LOG = 80
+
+    private fun nextSubId(log: List<SubAgentLogEntry>): String =
+        "sub-" + ((log.lastOrNull()?.id?.removePrefix("sub-")?.toIntOrNull() ?: -1) + 1)
 
     private fun addStep(s: TurnState, step: AiActivityStep): TurnState = s.copy(steps = s.steps + step, nextId = s.nextId + 1)
 

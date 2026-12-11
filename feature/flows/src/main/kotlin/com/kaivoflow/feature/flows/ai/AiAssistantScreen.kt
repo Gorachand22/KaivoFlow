@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +87,7 @@ fun AiAssistantScreen(
     val colors = KaivoTheme.colors
     val listState = rememberLazyListState()
 
-    var inputText by remember { mutableStateOf("") }
+    var inputText by rememberSaveable { mutableStateOf(viewModel.initialPrompt.orEmpty()) }
 
     val isChatEmpty = state.messages.isEmpty() && state.currentFlow == null
     val targetFlow = state.activeProposedFlow ?: state.currentFlow
@@ -193,6 +194,7 @@ fun AiAssistantScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    val lastAnswerId = state.messages.lastOrNull { it.sender != MessageSender.User }?.id
                     items(state.messages, key = { it.id }) { msg ->
                         val applied = state.lastApplied
                         val status = when {
@@ -207,14 +209,16 @@ fun AiAssistantScreen(
                             onUndo = { viewModel.undoLastApply() },
                             onOpenCanvas = { flowId -> onOpenCanvas(flowId) },
                             onSendMessage = { text -> viewModel.sendMessage(text) },
+                            actions = MessageActions(
+                                enabled = !state.isGenerating,
+                                isLastAnswer = msg.id == lastAnswerId,
+                                onEdit = { text -> viewModel.editAndResend(msg.id, text) },
+                                onRegenerate = { viewModel.regenerate(msg.id) },
+                                onBranch = { viewModel.branchFrom(msg.id) },
+                            ),
                         )
                     }
-
-                    if (state.isGenerating) {
-                        item {
-                            GeneratingIndicator()
-                        }
-                    }
+                    // The live answer already shows the agent's timeline, so no separate "working" pill here.
                 }
 
                 // ---------------- Docked Bottom Input Bar ----------------
@@ -672,9 +676,12 @@ private fun ChatMessageRow(
     onUndo: () -> Unit,
     onOpenCanvas: (String) -> Unit,
     onSendMessage: (String) -> Unit = {},
+    actions: MessageActions? = null,
 ) {
     val colors = KaivoTheme.colors
     val isUser = message.sender == MessageSender.User
+    var editing by rememberSaveable(message.id) { mutableStateOf(false) }
+    var draft by rememberSaveable(message.id) { mutableStateOf(message.text) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -706,7 +713,14 @@ private fun ChatMessageRow(
             }
         }
 
-        if (message.text.isNotBlank() || isUser) {
+        if (isUser && editing && actions != null) {
+            EditPromptBox(
+                text = draft,
+                onTextChange = { draft = it },
+                onCancel = { editing = false; draft = message.text },
+                onSend = { editing = false; actions.onEdit(draft.trim()) },
+            )
+        } else if (message.text.isNotBlank() || isUser) {
             Box(
                 Modifier
                     .clip(
@@ -762,6 +776,136 @@ private fun ChatMessageRow(
                 onApply = onApply,
                 onUndo = onUndo,
                 onOpenCanvas = { onOpenCanvas(message.flowProposal.id) },
+            )
+        }
+
+        // Copy / edit (prompt) and copy / regenerate / branch (answer). Hidden on the live answer and while editing.
+        if (actions != null && !editing && !message.isStreaming && message.status != TurnStatus.Running) {
+            MessageActionRow(
+                message = message,
+                isUser = isUser,
+                actions = actions,
+                onStartEdit = { draft = message.text; editing = true },
+            )
+        }
+    }
+}
+
+/** What the person can do with one message. */
+private class MessageActions(
+    val enabled: Boolean,
+    val isLastAnswer: Boolean,
+    val onEdit: (String) -> Unit,
+    val onRegenerate: () -> Unit,
+    val onBranch: () -> Unit,
+)
+
+@Composable
+private fun MessageActionRow(
+    message: AiChatMessage,
+    isUser: Boolean,
+    actions: MessageActions,
+    onStartEdit: () -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) { kotlinx.coroutines.delay(1500); copied = false }
+    }
+    Row(
+        Modifier.padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val copyText = if (isUser) message.text else LiveText.visible(message.text).trim()
+        if (copyText.isNotBlank()) {
+            ActionIcon(if (copied) "check" else "copy", if (copied) "Copied" else "Copy", enabled = true) {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(copyText))
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                copied = true
+            }
+        }
+        if (isUser) {
+            ActionIcon("edit", "Edit and resend", enabled = actions.enabled, onClick = onStartEdit)
+        } else if (message.text.isNotBlank() || message.flowProposal != null || message.thought != null) {
+            ActionIcon("refresh", "Regenerate", enabled = actions.enabled, onClick = actions.onRegenerate)
+            ActionIcon("branch", "Branch from here", enabled = actions.enabled, onClick = actions.onBranch)
+        }
+        if (copied) {
+            Text("Copied", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.statusSuccess)
+        }
+    }
+}
+
+@Composable
+private fun ActionIcon(icon: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = KaivoTheme.colors
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            KaivoIcons.icon(icon),
+            contentDescription = label,
+            tint = if (enabled) colors.inkMuted else colors.inkMuted.copy(alpha = 0.35f),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/** Inline editor for a sent prompt: send replaces it and everything after it. */
+@Composable
+private fun EditPromptBox(
+    text: String,
+    onTextChange: (String) -> Unit,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    Column(
+        Modifier
+            .fillMaxWidth(0.92f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF24242C))
+            .border(1.dp, colors.royalGold.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .padding(12.dp),
+    ) {
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            textStyle = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(color = colors.inkPrimary),
+            cursorBrush = SolidColor(colors.royalGold),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Sending replaces this message and everything after it.",
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+            color = colors.inkMuted,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Cancel",
+                style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                color = colors.inkSecondary,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onCancel).padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "Send",
+                style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                color = colors.canvasVoid,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (text.isNotBlank()) colors.royalGold else colors.inkMuted)
+                    .clickable(enabled = text.isNotBlank(), onClick = onSend)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }
@@ -1155,7 +1299,9 @@ private fun WorkflowPreviewCard(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    flow.steps.forEachIndexed { index, step ->
+                    val ordered = remember(flow) { com.kaivoflow.core.ai.flowedit.FlowchartLayout.runOrder(flow) }
+                    val cutOff = remember(flow) { com.kaivoflow.core.ai.flowedit.FlowchartLayout.unreachable(flow) }
+                    ordered.forEachIndexed { index, step ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1182,13 +1328,14 @@ private fun WorkflowPreviewCard(
                                     color = colors.inkPrimary,
                                 )
                                 Text(
-                                    text = step.type,
+                                    text = if (step.id in cutOff) "${step.type} · not connected, never runs" else step.type,
                                     style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                    color = colors.inkSecondary,
+                                    color = if (step.id in cutOff) Color(0xFFF87171) else colors.inkSecondary,
                                 )
                             }
                         }
-                        if (index < flow.steps.lastIndex) {
+                        // A line only where a real connection exists, never just because two Steps are next to each other.
+                        if (index < ordered.lastIndex && com.kaivoflow.core.ai.flowedit.FlowchartLayout.connects(flow, step.id, ordered[index + 1].id)) {
                             Box(
                                 Modifier
                                     .padding(start = 12.dp)
@@ -1267,15 +1414,6 @@ private fun WorkflowPreviewCard(
 /** Where a proposed Flow stands in the chat. Only [Pending] can be applied. */
 private enum class ProposalStatus { Pending, Applied, AppliedNoUndo, Older }
 
-@Composable
-private fun GeneratingIndicator() {
-    Box(
-        modifier = Modifier.padding(vertical = 4.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        TinkeringPill()
-    }
-}
 
 @Composable
 private fun DockedBottomInputBar(

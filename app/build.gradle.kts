@@ -33,6 +33,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Real phones are ARM; the x86 builds of native libraries (QuickJS) only serve emulators, which use debug.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -101,6 +103,11 @@ dependencies {
     implementation(project(":feature:flows"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:permissions"))
+    implementation(project(":feature:browser"))
+    implementation(project(":feature:rpa"))
+    // RpaBrowserBridge: connects the RPA's Browser automation to the browser engine (the two features stay apart).
+    implementation(project(":core:rpa"))
+    implementation(project(":core:browser"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

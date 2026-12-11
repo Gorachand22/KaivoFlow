@@ -72,7 +72,10 @@ fun ParamFieldFor(
         is ParamKind.Text -> TextParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path)
         is ParamKind.Number -> NumberParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path)
         ParamKind.Bool -> BooleanParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path)
-        is ParamKind.Choice -> ChoiceParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path, env.optionsFor(path), { env.onRetryOptions(path) })
+        is ParamKind.Choice -> {
+            val loaded = ((def.kind as ParamKind.Choice).options as? com.kaivoflow.core.model.OptionSource.Dynamic)?.let { LocalDynamicOptions.current[it.loader] }
+            ChoiceParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path, loaded ?: env.optionsFor(path), { env.onRetryOptions(path) })
+        }
         is ParamKind.MultiChoice -> MultiChoiceParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path, env.optionsFor(path))
         is ParamKind.DateTime -> DateTimeParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path)
         ParamKind.Color -> ColorParamField(def, value, own, onChange, modifier, enabled, dependsOnExpr, expr, path, env.recentColors)

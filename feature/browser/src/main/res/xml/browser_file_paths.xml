@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="browser_share" path="browser_share/" />
+    <cache-path name="browser_scan" path="browser_scan/" />
+    <files-path name="browser_saved" path="browser/saved/" />
+</paths>

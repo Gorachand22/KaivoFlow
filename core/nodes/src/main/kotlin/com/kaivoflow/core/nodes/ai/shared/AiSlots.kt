@@ -39,6 +39,8 @@ internal data class ModelSlot(
     val temperature: Double,
     val maxTokens: Int,
     val local: String,
+    /** Same provider and key, another model, tried when the first one fails or is busy. */
+    val backup: String = "",
 )
 
 internal object AiSlots {
@@ -64,6 +66,48 @@ internal object AiSlots {
             options = persistentListOf(ParamOption("none", "No"), ParamOption("loopback", "This phone (localhost)"), ParamOption("lan", "My local network"))),
         ParamSpec("temperature", "Creativity", ParamType.Number, default = 0.2, advanced = true),
         ParamSpec("maxTokens", "Max answer length", ParamType.Number, default = 1024, advanced = true),
+        ParamSpec("backupModel", "Backup model", ParamType.Text, advanced = true, supportsExpression = false,
+            placeholder = "gpt-4.1-nano", hint = "Same provider and key. Used when the main model fails or is overloaded, so the Flow still finishes."),
+    )
+
+    /**
+     * Form fields inside a group or a row store an expression as {"kx": "..."} and a literal as {"kxLiteral": ...}. The
+     * agent reads its slots raw, so they are turned back into plain values here: an expression becomes its "{{ }}" text,
+     * which is then resolved per item where the agent allows it (the memory key), and stays text everywhere else.
+     */
+    fun unwrap(v: Any?): Any? = when (v) {
+        is Map<*, *> -> {
+            val only = if (v.size == 1) v.entries.first() else null
+            when {
+                only != null && only.key == com.kaivoflow.core.model.ParamValueCodec.EXPR_KEY && only.value is String -> only.value
+                only != null && only.key == com.kaivoflow.core.model.ParamValueCodec.LITERAL_KEY -> only.value
+                else -> v.entries.associate { it.key.toString() to unwrap(it.value) }
+            }
+        }
+        is List<*> -> v.map { unwrap(it) }
+        else -> v
+    }
+
+    /** Group and row fields of the model slot, shared by every form that picks a model. */
+    fun modelChildren(): kotlinx.collections.immutable.ImmutableList<com.kaivoflow.core.model.ParamDef> = persistentListOf(
+        com.kaivoflow.core.model.ParamDef("provider", "Provider", com.kaivoflow.core.model.ParamKind.Choice(com.kaivoflow.core.model.OptionSource.Static(providerOptions)),
+            required = true, default = com.kaivoflow.core.model.ParamValue.Fixed("openai"), expr = com.kaivoflow.core.model.ExprMode.Never),
+        com.kaivoflow.core.model.ParamDef("model", "Model", com.kaivoflow.core.model.ParamKind.Text(), required = true, placeholder = "gpt-4o-mini, claude-sonnet-4-5, gemini-2.5-flash",
+            expr = com.kaivoflow.core.model.ExprMode.Never),
+        com.kaivoflow.core.model.ParamDef("credential", "API key", com.kaivoflow.core.model.ParamKind.CredentialPick(), expr = com.kaivoflow.core.model.ExprMode.Never,
+            hint = "Pick a key saved in Credentials. Not needed for Ollama."),
+        com.kaivoflow.core.model.ParamDef("temperature", "Creativity", com.kaivoflow.core.model.ParamKind.Number(min = 0.0, max = 2.0, step = 0.1),
+            default = com.kaivoflow.core.model.ParamValue.Fixed(0.2), expr = com.kaivoflow.core.model.ExprMode.Never, advanced = true,
+            hint = "0 = same answer every time, 1 = more creative"),
+        com.kaivoflow.core.model.ParamDef("maxTokens", "Max answer length", com.kaivoflow.core.model.ParamKind.Number(min = 16.0, max = 32000.0, integer = true),
+            default = com.kaivoflow.core.model.ParamValue.Fixed(1024), expr = com.kaivoflow.core.model.ExprMode.Never, advanced = true),
+        com.kaivoflow.core.model.ParamDef("backupModel", "Backup model", com.kaivoflow.core.model.ParamKind.Text(), expr = com.kaivoflow.core.model.ExprMode.Never, advanced = true,
+            hint = "Same provider and key, used when the main model fails."),
+        com.kaivoflow.core.model.ParamDef("baseUrl", "Custom address", com.kaivoflow.core.model.ParamKind.Text(format = com.kaivoflow.core.model.TextFormat.Url),
+            expr = com.kaivoflow.core.model.ExprMode.Never, advanced = true, hint = "For Groq, OpenRouter, DeepSeek or your own Ollama. Leave empty for the provider's own."),
+        com.kaivoflow.core.model.ParamDef("localAccess", "Allow local server", com.kaivoflow.core.model.ParamKind.Choice(com.kaivoflow.core.model.OptionSource.Static(persistentListOf(
+            ParamOption("none", "No"), ParamOption("loopback", "This phone"), ParamOption("lan", "My home network")))),
+            expr = com.kaivoflow.core.model.ExprMode.Never, advanced = true),
     )
 
     fun asObject(raw: Any?): Map<String, Any?>? = when (raw) {
@@ -97,6 +141,7 @@ internal object AiSlots {
             temperature = (values["temperature"] as? Number)?.toDouble() ?: values["temperature"]?.toString()?.toDoubleOrNull() ?: 0.2,
             maxTokens = ((values["maxTokens"] as? Number)?.toInt() ?: values["maxTokens"]?.toString()?.toDoubleOrNull()?.toInt() ?: 1024).coerceIn(16, 32_000),
             local = local,
+            backup = values["backupModel"]?.toString()?.trim().orEmpty(),
         )
     }
 
@@ -119,7 +164,9 @@ internal object AiSlots {
             key = creds.bearerToken().takeIf { it.isNotBlank() }?.let { ApiKey(it) }
         }
         return try {
-            factory.create(ctx.http, ModelConfig(slot.provider, slot.model, slot.baseUrl, key, policy = policyFor(slot)))
+            val main = factory.create(ctx.http, ModelConfig(slot.provider, slot.model, slot.baseUrl, key, policy = policyFor(slot)))
+            if (slot.backup.isBlank() || slot.backup == slot.model) main
+            else com.kaivoflow.core.ai.FallbackModelClient(listOf(main, factory.create(ctx.http, ModelConfig(slot.provider, slot.backup, slot.baseUrl, key, policy = policyFor(slot)))))
         } catch (e: ModelException) {
             throw StepExecutionException(ctx.step.id, ctx.step.name, e.message.orEmpty())
         }

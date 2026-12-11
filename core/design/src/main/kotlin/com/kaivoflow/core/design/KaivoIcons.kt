@@ -5,6 +5,25 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.PostAdd
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.FilterAltOff
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -12,6 +31,8 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandMore
@@ -22,6 +43,20 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.SettingsApplications
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Nfc
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
@@ -35,6 +70,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
@@ -53,6 +89,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Scale
@@ -125,7 +163,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
  */
 object KaivoIcons {
     private val byKey: Map<String, ImageVector> = mapOf(
-        "touch" to Icons.Filled.Gesture,
+        "touch" to Icons.Filled.TouchApp,
         "calendar" to Icons.Filled.Event,
         "schedule" to Icons.Filled.Schedule,
         "alarm" to Icons.Filled.Alarm,
@@ -140,6 +178,8 @@ object KaivoIcons {
         "if" to Icons.Filled.CallSplit,
         "switch" to Icons.Filled.Route,
         "flow" to Icons.Filled.Route,
+        "agent" to Icons.Filled.SmartToy,
+        "workflow" to Icons.Filled.AccountTree,
         "plug" to Icons.Filled.Api,
         "merge" to Icons.Filled.Merge,
         "filter" to Icons.Filled.FilterAlt,
@@ -154,6 +194,18 @@ object KaivoIcons {
         "text" to Icons.Filled.Description,
         "sum" to Icons.Filled.Summarize,
         "code" to Icons.Filled.Code,
+        "terminal" to Icons.Filled.Terminal,
+        "swap" to Icons.Filled.SwapVert,
+        "tabs" to Icons.Filled.Tab,
+        "menu" to Icons.Filled.Menu,
+        "unfold" to Icons.Filled.UnfoldMore,
+        "checklist" to Icons.Filled.Checklist,
+        "radio" to Icons.Filled.RadioButtonChecked,
+        "list" to Icons.Filled.List,
+        "move" to Icons.Filled.DriveFileMove,
+        "unarchive" to Icons.Filled.Unarchive,
+        "clear" to Icons.Filled.ClearAll,
+        "folder" to Icons.Filled.Folder,
         "sparkles" to Icons.Filled.AutoAwesome,
         "extract" to Icons.Filled.Bookmark,
         "sort" to Icons.Filled.Tune,
@@ -236,6 +288,16 @@ object KaivoIcons {
         "upload" to Icons.Filled.Upload,
         "storage" to Icons.Filled.Storage,
         "archive" to Icons.Filled.Archive,
+        "link" to Icons.Filled.Link,
+        "tab" to Icons.Filled.Tab,
+        "width" to Icons.Filled.SwapHoriz,
+        "select" to Icons.Filled.SelectAll,
+        "paste" to Icons.Filled.ContentPaste,
+        "playlist_add" to Icons.Filled.PostAdd,
+        "function" to Icons.Filled.Functions,
+        "palette" to Icons.Filled.Palette,
+        "auto" to Icons.Filled.AutoFixHigh,
+        "filter_off" to Icons.Filled.FilterAltOff,
         "compress" to Icons.Filled.Compress,
         "shuffle" to Icons.Filled.Shuffle,
         "sortByAlpha" to Icons.Filled.SortByAlpha,
@@ -257,6 +319,26 @@ object KaivoIcons {
         "expandMore" to Icons.Filled.ExpandMore,
         "unfoldLess" to Icons.Filled.UnfoldLess,
         "copy" to Icons.Filled.ContentCopy,
+        "branch" to Icons.Filled.AltRoute,
+        "warning" to Icons.Filled.Warning,
+        "monitor" to Icons.Filled.Insights,
+        "call" to Icons.Filled.Call,
+        "music" to Icons.Filled.MusicNote,
+        "ringer" to Icons.Filled.NotificationsActive,
+        "flight" to Icons.Filled.Flight,
+        "vibration" to Icons.Filled.Vibration,
+        "apps" to Icons.Filled.Apps,
+        "nfc" to Icons.Filled.Nfc,
+        "book" to Icons.Filled.MenuBook,
+        "mic" to Icons.Filled.Mic,
+        "split" to Icons.Filled.CallSplit,
+        "sensor" to Icons.Filled.Sensors,
+        "brightness" to Icons.Filled.BrightnessMedium,
+        "wallpaper" to Icons.Filled.Wallpaper,
+        "settingsPage" to Icons.Filled.SettingsApplications,
+        "dnd" to Icons.Filled.DoNotDisturbOn,
+        "sound" to Icons.Filled.MusicNote,
+        "timer" to Icons.Filled.Timer,
         "pushPin" to Icons.Filled.PushPin,
     )
 

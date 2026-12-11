@@ -25,8 +25,6 @@ class SecretMasker(secretValues: Collection<String>) {
 
     fun maskOrNull(text: String?): String? = text?.let(::mask)
 
-    fun maskValue(v: Any?): Any? = base.redact(v)
-
     companion object {
         const val MASK = StepDataRedactor.MASK
         private val EXTRA = listOf(

@@ -124,7 +124,13 @@ object AgentProductionCompiler {
     const val DELIVER_STEP = "deliver"
     private const val DEFAULT_OBJECTIVE = "Carry out your instructions now."
 
-    fun compile(agent: CustomAgent, credential: AgentCredentialInfo?, probe: CredentialProbe = CredentialProbe.NotChecked): ProductionCompile {
+    fun compile(
+        agent: CustomAgent,
+        credential: AgentCredentialInfo?,
+        probe: CredentialProbe = CredentialProbe.NotChecked,
+        /** The agents this one may delegate to, by agent id. */
+        children: Map<String, CustomAgent> = emptyMap(),
+    ): ProductionCompile {
         val issues = ArrayList<AgentIssue>()
         fun block(code: String, msg: String, field: String? = null) { issues += AgentIssue(code, msg, AgentIssueSeverity.Blocking, field) }
         fun warn(code: String, msg: String, field: String? = null) { issues += AgentIssue(code, msg, AgentIssueSeverity.Warning, field) }
@@ -159,44 +165,27 @@ object AgentProductionCompiler {
         if (s.maxToolCalls !in 0..200) block("limit_tool_calls", "Max tool calls must be between 0 and 200.", "settings")
         if (s.timeoutSeconds !in 5..600) block("limit_timeout", "The time limit must be between 5 and 600 seconds.", "settings")
         if (s.rateLimitPerTool !in 1..100) block("limit_rate", "Calls per tool in one run must be between 1 and 100.", "settings")
+        if (s.toolCallConcurrency !in 1..8) block("limit_concurrency", "Tool calls at once must be between 1 and 8.", "settings")
+        if (s.reasoningEnabled && s.reasoningEffort.trim().lowercase() !in setOf("low", "medium", "high")) block("reasoning_effort", "Reasoning effort must be Low, Medium or High.", "settings")
         if (s.deliverResult != AgentSettings.DELIVER_NOTIFICATION && s.deliverResult != AgentSettings.DELIVER_NONE) block("deliver_unknown", "Unknown way to deliver the result.", "settings")
 
         // ---- tools -------------------------------------------------------------------------------------------------
-        val used = HashSet<String>()
-        val tools = ArrayList<Map<String, Any?>>()
-        val effectiveTools = ArrayList<AgentTool>(agent.tools.filter { it.isEnabled })
-        if (agent.webSearchEnabled && effectiveTools.none { it.type == "web_search" || it.name.contains("Search", ignoreCase = true) }) {
-            effectiveTools.add(
-                AgentTool(
-                    type = "web_search",
-                    name = "Web Search",
-                    description = "Searches the web for up-to-date information, news, and answers",
-                    isEnabled = true,
-                    allowUnattended = true,
-                    stepType = "net.http",
-                    params = mapOf("url" to "https://api.duckduckgo.com/"),
-                )
-            )
+        val unavailableTools = ArrayList<AgentTool>()
+        val tools = AgentFlowCompiler.toolMaps(agent.tools, agent.webSearchEnabled, unattended = { it.allowUnattended }, rateLimit = s.rateLimitPerTool.coerceIn(1, 100)) {
+            unavailableTools += it
         }
-        for (t in effectiveTools) {
-            val step = if (t.stepType.isNotBlank()) t.stepType else AgentFlowCompiler.STEP_FOR_TYPE[t.type]
-            if (step == null) {
-                block("tool_unavailable", "\"${t.name}\" (${t.type}) has no implementation yet, so the agent could not use it. Remove it to publish.", "tools")
-                continue
-            }
-            val name = AgentFlowCompiler.toolName(t, step, used)
-            if (!t.allowUnattended) warn("tool_not_unattended", "\"${t.name}\" is not allowed to run on its own, so the model will not be offered it in a published run. Allow it for unattended runs if it should work.", "tools")
-            val baseParams = AgentFlowCompiler.FIXED_PARAMS[step] ?: emptyMap()
-            val mergedParams = if (t.params.isNotEmpty()) baseParams + t.params else baseParams
-            tools += mapOf(
-                "step" to step,
-                "name" to name,
-                "description" to t.description.take(300).ifBlank { t.name },
-                "params" to mergedParams,
-                "allowUnattended" to t.allowUnattended,
-                "rateLimit" to s.rateLimitPerTool.coerceIn(1, 100),
-            )
+        unavailableTools.forEach { t ->
+            block("tool_unavailable", "\"${t.name}\" (${t.type}) has no implementation yet, so the agent could not use it. Remove it to publish.", "tools")
         }
+        agent.tools.filter { it.isEnabled && it.type != AgentFlowCompiler.SUB_AGENT_TYPE && !it.allowUnattended }.forEach { t ->
+            warn("tool_not_unattended", "\"${t.name}\" is not allowed to run on its own, so the model will not be offered it in a published run. Allow it for unattended runs if it should work.", "tools")
+        }
+
+        // ---- skills and sub-agents ---------------------------------------------------------------------------------
+        val skills = AgentFlowCompiler.skillParams(agent)
+        AgentFlowCompiler.skillsWithoutInstructions(agent).forEach { warn("skill_empty", "The skill \"${it.name}\" has no instructions, so the agent cannot use it. Add instructions or remove it.", "skills") }
+        val sub = AgentFlowCompiler.subAgentParams(agent, children, unattendedFromAuthor = true)
+        sub.missing.forEach { block("subagent_missing", "The sub-agent \"$it\" is no longer in your agents. Remove it to publish.", "subAgents") }
 
         // ---- triggers ----------------------------------------------------------------------------------------------
         val sparks = ArrayList<StepNode>()
@@ -237,10 +226,28 @@ object AgentProductionCompiler {
                         "wifi" -> SparkTypes.WIFI
                         "headset" -> SparkTypes.HEADSET
                         "boot" -> SparkTypes.BOOT
+                        "call" -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.CALL
+                        "power" -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.POWER
+                        "screen" -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.SCREEN
+                        "app_open" -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.APP_LAUNCH
+                        "nfc" -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.NFC
                         else -> SparkTypes.SMS
                     }
-                    sparks += spark(id, sparkType, t.name, index, emptyMap())
-                    if (agent.crossSessionMemoryEnabled && memoryKey == null) memoryKey = "agent"
+                    val params: Map<String, Any?> = when (event) {
+                        "call" -> mapOf("event" to (t.config["callEvent"] ?: "missed"))
+                        "power" -> mapOf("event" to (t.config["powerEvent"] ?: "connected"))
+                        "screen" -> mapOf("event" to (t.config["screenEvent"] ?: "unlocked"))
+                        "app_open" -> mapOf("event" to "opened", "packageNames" to t.config["packageNames"].orEmpty())
+                        else -> emptyMap()
+                    }
+                    sparks += spark(id, sparkType, t.name, index, params)
+                    // Each sender or caller gets their own history, so two customers never see each other's chat.
+                    val personKey = when (event) { "sms" -> "{{ \$json.from }}"; "call" -> "{{ \$json.number }}"; else -> null }
+                    if (agent.crossSessionMemoryEnabled) {
+                        val key = personKey ?: "agent"
+                        if (memoryKey == null) memoryKey = key
+                        else if (memoryKey != key && personKey != null) memoryProblem = "Two triggers want different memory keys. Use one key, or switch Remember conversations off."
+                    }
                 }
                 else -> block("trigger_unavailable", "\"${t.name}\" (${t.type}) is not available yet. Remove it to publish.", "triggers")
             }
@@ -250,9 +257,7 @@ object AgentProductionCompiler {
         }
         if (objectives.size > 1) block("objective_conflict", "The triggers give different tasks. A published agent has one task; use the same text, or one trigger.", "triggers")
         if (memoryProblem != null) block("memory_key", memoryProblem!!, "memory")
-        if (agent.crossSessionMemoryEnabled && memoryProblem == null) {
-            warn("memory_volatile", "Cross-session memory is kept in the app's memory only. It is lost when Android stops the app, and then the agent starts a fresh history.", "memory")
-        }
+        // Memory is saved in the phone's database, so a restart or Android stopping the app does not lose it.
         if (hasWebhook && tools.isNotEmpty()) {
             warn("webhook_steers_tools", "Anyone who can call the webhook can steer this agent. Only the tools you allowed run, and the payload is fenced as data, but keep the webhook token private.", "triggers")
         }
@@ -279,6 +284,11 @@ object AgentProductionCompiler {
             if (hasWebhook) put("data", "{{ JSON.stringify(\$json) }}")
             put("chatModel", chatModel)
             if (tools.isNotEmpty()) put("tools", tools)
+            if (skills.isNotEmpty()) put("skills", skills)
+            sub.config?.let { put("subAgents", it) }
+            if (!inlineKnowledge(agent)) put("knowledge", agent.knowledge.map { mapOf("title" to neutral(it.title), "content" to neutral(plainText(it.content))) })
+            AgentFlowCompiler.reasoningParam(s)?.let { put("reasoning", it) }
+            put("toolConcurrency", s.toolCallConcurrency.coerceIn(1, 8))
             if (memoryKey != null) put("memory", mapOf("type" to "window", "maxMessages" to (s.memoryDepth * 2).coerceIn(2, 200), "key" to memoryKey))
             put("maxIterations", s.maxIterations)
             put("maxToolCalls", s.maxToolCalls)
@@ -329,7 +339,7 @@ object AgentProductionCompiler {
         }
         val text = buildString {
             append(part(agent.instructions))
-            if (agent.knowledge.isNotEmpty()) {
+            if (agent.knowledge.isNotEmpty() && inlineKnowledge(agent)) {
                 append("\n\nKnowledge you may use:\n")
                 agent.knowledge.forEach { append("- ").append(neutral(it.title)).append(": ").append(part(it.content)).append('\n') }
             }
@@ -338,4 +348,14 @@ object AgentProductionCompiler {
     }
 
     private fun neutral(s: String): String = StepTools.neutralize(s) as String
+
+    /** Small knowledge is pasted into the instructions; larger knowledge is searched by the Step (see KnowledgeIndex). */
+    private fun inlineKnowledge(agent: CustomAgent): Boolean =
+        com.kaivoflow.core.ai.knowledge.KnowledgeLimits.fitsInline(agent.knowledge.map { com.kaivoflow.core.ai.knowledge.KnowledgeDoc(it.title, plainText(it.content)) })
+
+    /** Stored text as plain text; an expression keeps its source, since a searched document is not resolved per run. */
+    private fun plainText(stored: String): String = when (val v = ExprFieldCodec.decode(stored)) {
+        is ParamValue.Expr -> v.text
+        is ParamValue.Fixed -> v.value?.toString().orEmpty()
+    }
 }

@@ -29,9 +29,9 @@ object CategoryTree {
         TopCategory(
             "spark", "Sparks", StepCategory.Trigger,
             listOf(
-                SubCategory("start", "Start and time"),
+                SubCategory("start", "Manual, schedule and other Flows"),
                 SubCategory("incoming", "Incoming"),
-                SubCategory("device_events", "Device events"),
+                SubCategory("device_events", "Phone events"),
             ),
         ),
         TopCategory(
@@ -77,13 +77,15 @@ object CategoryTree {
         TopCategory(
             "ai", "AI", StepCategory.Ai,
             listOf(
-                SubCategory("chains", "Chains"),
+                SubCategory("chains", "Understand text"),
+                SubCategory("media", "Images and voice"),
                 SubCategory("agents", "Agents", planned = true),
                 SubCategory("models", "Chat models", planned = true),
-                SubCategory("memory", "Memory", planned = true),
+                SubCategory("memory", "Memory"),
+                SubCategory("rag", "Knowledge and search"),
+                SubCategory("safety", "Safety and testing"),
                 SubCategory("tools", "Tools", planned = true),
                 SubCategory("parsers", "Output parsers", planned = true),
-                SubCategory("rag", "Retrieval", planned = true),
             ),
         ),
         TopCategory(
@@ -100,15 +102,15 @@ object CategoryTree {
         TopCategory(
             "device", "Device", StepCategory.Device,
             listOf(
-                SubCategory("sensors", "Sensors"),
+                SubCategory("sensors", "Battery, sensors and info"),
                 SubCategory("connectivity", "Connectivity"),
-                SubCategory("telephony", "Telephony and messaging"),
+                SubCategory("telephony", "Calls and SMS"),
                 SubCategory("notifications", "Notifications"),
                 SubCategory("files_media", "Files and media"),
-                SubCategory("system", "System and apps"),
+                SubCategory("system", "Phone controls and apps"),
                 SubCategory("location", "Location"),
                 SubCategory("contacts_calendar", "Contacts and calendar"),
-                SubCategory("io", "Input and output"),
+                SubCategory("io", "Sound, light, media and sharing"),
             ),
         ),
     )

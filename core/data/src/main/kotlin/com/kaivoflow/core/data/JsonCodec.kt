@@ -60,6 +60,7 @@ object JsonCodec {
         put("settings", buildJsonObject {
             put("timezone", JsonPrimitive(flow.settings.timezone))
             put("errorStepId", flow.settings.errorStepId?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("errorFlowId", flow.settings.errorFlowId?.let { JsonPrimitive(it) } ?: JsonNull)
             put("executionTimeoutMs", JsonPrimitive(flow.settings.executionTimeoutMs))
             put("saveSuccessfulRuns", JsonPrimitive(flow.settings.saveSuccessfulRuns))
             put("saveFailedRuns", JsonPrimitive(flow.settings.saveFailedRuns))
@@ -167,6 +168,7 @@ object JsonCodec {
                 FlowSettings(
                     timezone = settings.str("timezone").ifBlank { "Asia/Kolkata" },
                     errorStepId = settings.str("errorStepId").ifBlank { null },
+                    errorFlowId = settings.str("errorFlowId").ifBlank { null },
                     executionTimeoutMs = settings.long("executionTimeoutMs").takeIf { it > 0 } ?: 900_000L,
                     saveSuccessfulRuns = settings.bool("saveSuccessfulRuns", true),
                     saveFailedRuns = settings.bool("saveFailedRuns", true),

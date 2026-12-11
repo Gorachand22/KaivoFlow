@@ -30,9 +30,20 @@ class DelegateSubAgentTool(
 
     override val description: String =
         "Delegates a bounded, self-contained subtask to a focused child subagent that runs in an isolated context and returns a concise final synthesis. " +
-            "Specialist IDs: 'architecture_designer' (workflow topology, branching, Mermaid), 'code_generator' (JS code & {{ \$json... }} expressions), 'flow_debugger' (execution failure diagnostics), 'inline' (general reasoning)."
+            "Specialist IDs: 'architecture_designer' (workflow topology, branching, Mermaid), 'code_generator' (JS code & {{ \$json... }} expressions), 'flow_debugger' (execution failure diagnostics), 'inline' (general reasoning). " +
+            "A worker has the same tools as you, works on the same draft with its own short-lived memory, and gives back a short report plus the exact state of the draft. " +
+            "Give each worker a separate part of the job: two workers must not build the same Step. Read the draft state in the report before you continue."
 
     override val risk: ToolRisk = ToolRisk.WriteDraft
+
+    /** A worker may take several minutes of its own; the coordinator must not cut it off after the usual 30 seconds. */
+    override val timeoutMs: Long? get() = runner.maxTotalMs
+
+    /** The coordinator's clock stops while a worker works: the worker has its own limits. */
+    override val pausesRunClock: Boolean get() = true
+
+    /** Workers may run side by side (a swarm). Every edit to the draft is serialized, so they cannot corrupt it. */
+    override val parallelSafe: Boolean get() = true
 
     override val parameters: Map<String, Any?> = mapOf(
         "type" to "object",

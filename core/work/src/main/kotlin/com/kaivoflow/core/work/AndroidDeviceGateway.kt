@@ -82,6 +82,41 @@ class AndroidDeviceGateway @Inject constructor(
         manager.notify(System.currentTimeMillis().toInt(), notification)
     }
 
+    override suspend fun askOnPhone(title: String, message: String, options: List<String>, timeoutMs: Long): String? {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_URGENT, "Urgent alerts", NotificationManager.IMPORTANCE_HIGH))
+        val (id, answer) = PhoneQuestions.open()
+        val notifId = id.hashCode()
+        val builder = NotificationCompat.Builder(context, CHANNEL_URGENT)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setOngoing(true)
+            .setAutoCancel(true)
+        options.take(3).forEachIndexed { i, option ->
+            val tap = Intent(context, PhoneQuestionReceiver::class.java)
+                .setAction(PhoneQuestionReceiver.ACTION)
+                .putExtra(PhoneQuestionReceiver.EXTRA_ID, id)
+                .putExtra(PhoneQuestionReceiver.EXTRA_ANSWER, option)
+                .putExtra(PhoneQuestionReceiver.EXTRA_NOTIFICATION, notifId)
+            val pi = android.app.PendingIntent.getBroadcast(
+                context, notifId * 4 + i, tap,
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, option, pi)
+        }
+        manager.notify(notifId, builder.build())
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { answer.await() }
+        } finally {
+            PhoneQuestions.close(id)
+            manager.cancel(notifId)
+        }
+    }
+
     override suspend fun sendSms(to: String, body: String, simSlot: Int?) = withContext(Dispatchers.IO) {
         if (!isSmsPermissionGranted()) throw IllegalStateException("SMS permission is not granted")
         @Suppress("DEPRECATION")
@@ -323,9 +358,12 @@ class AndroidDeviceGateway @Inject constructor(
         }
         val manager = context.getSystemService(android.location.LocationManager::class.java)
             ?: return@withContext mapOf("available" to false, "reason" to "Location is unavailable on this device.")
-        val location = manager.getProviders(true).firstNotNullOfOrNull { provider ->
-            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
-        }
+        val providers = manager.getProviders(true)
+        val cached = providers.mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+            .maxByOrNull { it.time }
+        // A cached fix older than two minutes (or none at all) is refreshed with one live reading, up to 12 seconds.
+        val fresh = if (cached == null || System.currentTimeMillis() - cached.time > 120_000L) currentFix(manager, providers) else null
+        val location = fresh ?: cached
         if (location == null) {
             mapOf("available" to false, "reason" to "No last known location yet.")
         } else {
@@ -347,9 +385,12 @@ class AndroidDeviceGateway @Inject constructor(
                 as? android.net.wifi.WifiManager
             @Suppress("DEPRECATION")
             val info = manager?.connectionInfo
+            // Without location access Android hides the network name as "<unknown ssid>"; say so instead of showing it.
+            val ssid = info?.ssid?.trim('"')?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
             mapOf(
                 "connected" to (info != null && info.networkId != -1),
-                "ssid" to info?.ssid?.trim('"'),
+                "ssid" to ssid,
+                "ssidHidden" to (info != null && info.networkId != -1 && ssid == null),
                 "rssi" to info?.rssi,
                 "linkSpeedMbps" to info?.linkSpeed,
             )
@@ -406,13 +447,319 @@ class AndroidDeviceGateway @Inject constructor(
                 put(android.provider.CalendarContract.Events.DTEND, endMillis.coerceAtLeast(startMillis + 60_000L))
                 put(android.provider.CalendarContract.Events.TITLE, title)
                 put(android.provider.CalendarContract.Events.DESCRIPTION, description)
-                put(android.provider.CalendarContract.Events.CALENDAR_ID, 1L)
+                // The id of a calendar the person can write to (primary first); "1" does not exist on many phones.
+                put(android.provider.CalendarContract.Events.CALENDAR_ID, writableCalendarId() ?: return@withContext null)
                 put(android.provider.CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
             }
             context.contentResolver.insert(android.provider.CalendarContract.Events.CONTENT_URI, values)?.toString()
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** One live location reading from the best enabled provider; null when none answers in time. */
+    @Suppress("MissingPermission")
+    private suspend fun currentFix(manager: android.location.LocationManager, providers: List<String>): android.location.Location? {
+        val provider = listOf(
+            android.location.LocationManager.GPS_PROVIDER,
+            android.location.LocationManager.NETWORK_PROVIDER,
+            android.location.LocationManager.PASSIVE_PROVIDER,
+        ).firstOrNull { it in providers } ?: return null
+        return kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine { cont ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val signal = android.os.CancellationSignal()
+                    cont.invokeOnCancellation { signal.cancel() }
+                    runCatching {
+                        manager.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(context)) { loc -> if (cont.isActive) cont.resume(loc) }
+                    }.onFailure { if (cont.isActive) cont.resume(null) }
+                } else {
+                    val listener = object : android.location.LocationListener {
+                        override fun onLocationChanged(location: android.location.Location) { if (cont.isActive) cont.resume(location) }
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+                        override fun onProviderDisabled(provider: String) { if (cont.isActive) cont.resume(null) }
+                    }
+                    cont.invokeOnCancellation { runCatching { manager.removeUpdates(listener) } }
+                    @Suppress("DEPRECATION")
+                    runCatching { manager.requestSingleUpdate(provider, listener, android.os.Looper.getMainLooper()) }
+                        .onFailure { if (cont.isActive) cont.resume(null) }
+                }
+            }
+        }
+    }
+
+    /** A visible calendar the person may add events to, the primary one first. */
+    private fun writableCalendarId(): Long? = runCatching {
+        context.contentResolver.query(
+            android.provider.CalendarContract.Calendars.CONTENT_URI,
+            arrayOf(android.provider.BaseColumns._ID, android.provider.CalendarContract.Calendars.IS_PRIMARY),
+            "${android.provider.CalendarContract.Calendars.VISIBLE} = 1 AND " +
+                "${android.provider.CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ${android.provider.CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}",
+            null,
+            "${android.provider.CalendarContract.Calendars.IS_PRIMARY} DESC",
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+    }.getOrNull()
+
+    // ---- Phone controls -----------------------------------------------------------------
+
+    override suspend fun getDeviceInfo(): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val stat = runCatching { android.os.StatFs(context.filesDir.absolutePath) }.getOrNull()
+        val memory = android.app.ActivityManager.MemoryInfo().also {
+            runCatching { context.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(it) }
+        }
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        val gb = 1024.0 * 1024 * 1024
+        fun round1(v: Double) = kotlin.math.round(v * 10) / 10
+        mapOf(
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "androidVersion" to Build.VERSION.RELEASE,
+            "sdk" to Build.VERSION.SDK_INT,
+            "storageFreeGb" to stat?.let { round1(it.availableBytes / gb) },
+            "storageTotalGb" to stat?.let { round1(it.totalBytes / gb) },
+            "memoryFreeGb" to round1(memory.availMem / gb),
+            "memoryTotalGb" to round1(memory.totalMem / gb),
+            "lowMemory" to memory.lowMemory,
+            "screenOn" to (power?.isInteractive == true),
+            "powerSaver" to (power?.isPowerSaveMode == true),
+            "uptimeMinutes" to android.os.SystemClock.elapsedRealtime() / 60_000,
+            "language" to Locale.getDefault().toLanguageTag(),
+            "timezone" to java.util.TimeZone.getDefault().id,
+        )
+    }
+
+    override suspend fun setAlarm(hour: Int, minute: Int, label: String): Boolean = withContext(Dispatchers.Main) {
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            if (label.isNotBlank()) putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    override suspend fun startTimer(seconds: Int, label: String): Boolean = withContext(Dispatchers.Main) {
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds)
+            if (label.isNotBlank()) putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    override suspend fun dial(number: String): Boolean = withContext(Dispatchers.Main) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    override suspend fun mediaKey(action: String): Boolean = withContext(Dispatchers.Main) {
+        val code = when (action) {
+            "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        runCatching {
+            val audio = context.getSystemService(android.media.AudioManager::class.java)
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+        }.isSuccess
+    }
+
+    override suspend fun setRingerMode(mode: String): String? = withContext(Dispatchers.Main) {
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+            ?: return@withContext "Sound settings are unavailable on this phone."
+        val target = when (mode) {
+            "silent" -> android.media.AudioManager.RINGER_MODE_SILENT
+            "normal" -> android.media.AudioManager.RINGER_MODE_NORMAL
+            else -> android.media.AudioManager.RINGER_MODE_VIBRATE
+        }
+        // Leaving or entering silent needs Do Not Disturb access on Android 7+.
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if ((target == android.media.AudioManager.RINGER_MODE_SILENT || audio.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT) &&
+            nm?.isNotificationPolicyAccessGranted == false
+        ) {
+            return@withContext "Allow Do Not Disturb access for KaivoFlow in Android settings to switch silent mode."
+        }
+        runCatching { audio.ringerMode = target }.exceptionOrNull()?.let { "The phone refused the ringer change: ${it.message}" }
+    }
+
+    override suspend fun composeEmail(to: List<String>, subject: String, body: String): Boolean = withContext(Dispatchers.Main) {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            putExtra(Intent.EXTRA_EMAIL, to.toTypedArray())
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    // ---- Phone settings and readings ----------------------------------------------------
+
+    override suspend fun setDnd(mode: String): String? = withContext(Dispatchers.Main) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return@withContext "Do Not Disturb is unavailable."
+        if (!nm.isNotificationPolicyAccessGranted) return@withContext "Allow Do Not Disturb access for KaivoFlow in Android settings."
+        val filter = when (mode) {
+            "off" -> NotificationManager.INTERRUPTION_FILTER_ALL
+            "alarms" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
+            "silence" -> NotificationManager.INTERRUPTION_FILTER_NONE
+            else -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
+        }
+        runCatching { nm.setInterruptionFilter(filter) }.exceptionOrNull()?.let { "The phone refused: ${it.message}" }
+    }
+
+    override suspend fun setDisplay(setting: String, value: Int): String? = withContext(Dispatchers.Main) {
+        if (!android.provider.Settings.System.canWrite(context)) {
+            return@withContext "Allow \"Modify system settings\" for KaivoFlow in Android settings."
+        }
+        val cr = context.contentResolver
+        runCatching {
+            when (setting) {
+                "brightness" -> {
+                    android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, (value * 255 / 100).coerceIn(1, 255))
+                }
+                "auto_brightness" -> android.provider.Settings.System.putInt(
+                    cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    if (value == 1) android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                )
+                "timeout" -> android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_OFF_TIMEOUT, value * 1000)
+                "rotate" -> android.provider.Settings.System.putInt(cr, android.provider.Settings.System.ACCELEROMETER_ROTATION, value)
+                else -> error("unknown setting $setting")
+            }
+        }.exceptionOrNull()?.let { "The phone refused: ${it.message}" }
+    }
+
+    override suspend fun openSettings(page: String): Boolean = withContext(Dispatchers.Main) {
+        val action = when (page) {
+            "wifi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) android.provider.Settings.Panel.ACTION_WIFI else android.provider.Settings.ACTION_WIFI_SETTINGS
+            "internet" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY else android.provider.Settings.ACTION_WIRELESS_SETTINGS
+            "bluetooth" -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS
+            "data" -> android.provider.Settings.ACTION_DATA_ROAMING_SETTINGS
+            "location" -> android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "nfc" -> android.provider.Settings.ACTION_NFC_SETTINGS
+            "battery_saver" -> android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "display" -> android.provider.Settings.ACTION_DISPLAY_SETTINGS
+            "sound" -> android.provider.Settings.ACTION_SOUND_SETTINGS
+            "dnd" -> android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            "airplane" -> android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            "hotspot" -> android.provider.Settings.ACTION_WIRELESS_SETTINGS
+            "app" -> android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            else -> return@withContext false
+        }
+        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (page == "app") intent.data = Uri.parse("package:" + context.packageName)
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    private var player: android.media.Ringtone? = null
+
+    override suspend fun playSound(sound: String, seconds: Int): Boolean = withContext(Dispatchers.Main) {
+        val type = when (sound) {
+            "alarm" -> android.media.RingtoneManager.TYPE_ALARM
+            "ringtone" -> android.media.RingtoneManager.TYPE_RINGTONE
+            else -> android.media.RingtoneManager.TYPE_NOTIFICATION
+        }
+        val uri = android.media.RingtoneManager.getDefaultUri(type) ?: return@withContext false
+        val ringtone = android.media.RingtoneManager.getRingtone(context, uri) ?: return@withContext false
+        runCatching { player?.stop() }
+        player = ringtone
+        val ok = runCatching { ringtone.play() }.isSuccess
+        if (ok) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { ringtone.stop() } }, seconds * 1000L)
+        ok
+    }
+
+    override suspend fun readSensor(sensor: String): Map<String, Any?> {
+        val type = when (sensor) {
+            "proximity" -> android.hardware.Sensor.TYPE_PROXIMITY
+            "pressure" -> android.hardware.Sensor.TYPE_PRESSURE
+            "temperature" -> android.hardware.Sensor.TYPE_AMBIENT_TEMPERATURE
+            "humidity" -> android.hardware.Sensor.TYPE_RELATIVE_HUMIDITY
+            "steps" -> android.hardware.Sensor.TYPE_STEP_COUNTER
+            else -> android.hardware.Sensor.TYPE_LIGHT
+        }
+        if (type == android.hardware.Sensor.TYPE_STEP_COUNTER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED
+        ) return mapOf("error" to "Allow physical activity access for KaivoFlow to read steps.")
+        val sm = context.getSystemService(android.hardware.SensorManager::class.java) ?: return mapOf("error" to "Sensors are unavailable.")
+        val s = sm.getDefaultSensor(type) ?: return mapOf("error" to "This phone has no $sensor sensor.")
+        val value = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+            suspendCancellableCoroutine<Float?> { cont ->
+                val listener = object : android.hardware.SensorEventListener {
+                    override fun onSensorChanged(e: android.hardware.SensorEvent) {
+                        sm.unregisterListener(this)
+                        if (cont.isActive) cont.resume(e.values.firstOrNull())
+                    }
+                    override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+                }
+                cont.invokeOnCancellation { sm.unregisterListener(listener) }
+                if (!sm.registerListener(listener, s, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        } ?: return mapOf("error" to "The $sensor sensor did not answer in time.")
+        val unit = when (sensor) { "proximity" -> "cm"; "pressure" -> "hPa"; "temperature" -> "°C"; "humidity" -> "%"; "steps" -> "steps"; else -> "lux" }
+        return mapOf("sensor" to sensor, "value" to (kotlin.math.round(value * 10.0) / 10.0), "unit" to unit, "name" to s.name)
+    }
+
+    override suspend fun appUsage(days: Int, top: Int): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val ops = context.getSystemService(android.app.AppOpsManager::class.java)
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName)
+        }
+        if (mode != android.app.AppOpsManager.MODE_ALLOWED) return@withContext mapOf("error" to "Allow usage access for KaivoFlow in Android settings.")
+        val usm = context.getSystemService(android.app.usage.UsageStatsManager::class.java) ?: return@withContext mapOf("error" to "Usage stats are unavailable.")
+        val end = System.currentTimeMillis()
+        val start = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0)
+            add(java.util.Calendar.DAY_OF_YEAR, -(days - 1))
+        }.timeInMillis
+        val pm = context.packageManager
+        val totals = usm.queryAndAggregateUsageStats(start, end).values
+            .filter { it.totalTimeInForeground > 60_000 }
+            .sortedByDescending { it.totalTimeInForeground }
+        val apps = totals.take(top).map { u ->
+            val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(u.packageName, 0)).toString() }.getOrDefault(u.packageName)
+            mapOf("app" to label, "packageName" to u.packageName, "minutes" to u.totalTimeInForeground / 60_000)
+        }
+        mapOf("totalMinutes" to totals.sumOf { it.totalTimeInForeground } / 60_000, "apps" to apps, "days" to days)
+    }
+
+    override suspend fun installedApps(): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(launcher, 0)
+            .map { mapOf("name" to it.loadLabel(pm).toString(), "packageName" to it.activityInfo.packageName) }
+            .distinctBy { it["packageName"] }
+            .sortedBy { (it["name"] as String).lowercase() }
+    }
+
+    override suspend fun setWallpaper(source: String, target: String): String? = withContext(Dispatchers.IO) {
+        val bytes: ByteArray = if (source.startsWith("https://")) {
+            runCatching { java.net.URL(source).openStream().use { it.readBytes() } }.getOrNull()
+                ?: return@withContext "The image could not be downloaded."
+        } else {
+            val file = runCatching { userFiles.resolve(source) }.getOrNull()?.takeIf { it.isFile }
+                ?: return@withContext "No KaivoFlow file named \"$source\"."
+            file.readBytes()
+        }
+        if (bytes.size > 25 * 1024 * 1024) return@withContext "The image is larger than 25 MB."
+        val wm = android.app.WallpaperManager.getInstance(context)
+        val which = when (target) {
+            "home" -> android.app.WallpaperManager.FLAG_SYSTEM
+            "lock" -> android.app.WallpaperManager.FLAG_LOCK
+            else -> android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK
+        }
+        runCatching { wm.setStream(bytes.inputStream(), null, true, which) }.exceptionOrNull()?.let { "The phone refused the wallpaper: ${it.message}" }
     }
 
     /** File Step storage: files/user-files/, separate from the Flow mirror in files/flows/. */

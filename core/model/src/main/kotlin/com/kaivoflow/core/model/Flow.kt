@@ -30,8 +30,6 @@ data class Flow(
 ) {
     fun step(id: String?): StepNode? = if (id == null) null else steps.firstOrNull { it.id == id }
 
-    fun stepByName(name: String): StepNode? = steps.firstOrNull { it.name.equals(name, ignoreCase = true) }
-
     /** Streams arriving at [stepId], ordered deterministically by insertion order. */
     fun incoming(stepId: String): List<StreamEdge> = streams.filter { it.toStepId == stepId }
 
@@ -253,6 +251,8 @@ data class FlowSettings(
     val timezone: String = java.util.TimeZone.getDefault().id,
     /** Step that receives thrown errors when a Step has onError = Error Flow. */
     val errorStepId: String? = null,
+    /** n8n's error workflow: another Flow (starting with "When a Flow fails") that runs when an automatic Run of this Flow fails. */
+    val errorFlowId: String? = null,
     val executionTimeoutMs: Long = 15 * 60 * 1000L,
     val saveSuccessfulRuns: Boolean = true,
     val saveFailedRuns: Boolean = true,

@@ -80,7 +80,7 @@ class AutoContinuationTest {
             // Iteration 1: connect steps
             { req ->
                 val lastUserMsg = req.messages.last().text
-                assertTrue(lastUserMsg.contains("Auto-Continuation"))
+                assertTrue(lastUserMsg.contains("Continue the same task"))
                 call("connect_steps", mapOf("from" to "Manual Trigger", "to" to "Notification Action"))
             },
             // Iteration 2: Finalize answer
@@ -108,7 +108,7 @@ class AutoContinuationTest {
         )
 
         // Verify continuation notice was emitted
-        assertTrue(notices.any { it.kind == NoticeKind.Continue && it.message.contains("Auto-continuing") })
+        assertTrue(notices.any { it.kind == NoticeKind.Continue && it.message.contains("Continuing the build") })
 
         // Verify successful completion despite maxIterations=2
         assertNull(result.failure)
@@ -167,7 +167,7 @@ class AutoContinuationTest {
     }
 
     @Test
-    fun agentLoopCompactsOlderToolResponsesBeyondRecentFour() = runBlocking {
+    fun agentLoopKeepsToolResultsWholeWhileTheyFit() = runBlocking {
         val script = (1..5).map { call("test_tool", mapOf("step" to it), id = "c$it") } + say("All done!")
         val model = ScriptedModel(script.map { r -> { _: ChatRequest -> r } }.toMutableList())
         val tool = object : com.kaivoflow.core.ai.AgentTool {
@@ -191,9 +191,7 @@ class AutoContinuationTest {
         val lastRequest = model.requests.last()
         val toolMessages = lastRequest.messages.filter { it.role == com.kaivoflow.core.ai.Role.Tool }
         assertEquals(5, toolMessages.size)
-        // Earliest tool call (index 0) must be summarized
-        assertTrue(toolMessages[0].text.startsWith("[Previous tool result:"))
-        // Most recent 4 tool calls (indices 1..4) should preserve their full output
-        assertTrue(toolMessages[4].text.contains("Detailed output for step 5"))
+        // A history that fits the budget is never shortened: the model keeps every result it may build on.
+        assertTrue(toolMessages.all { it.text.contains("Detailed output for step") })
     }
 }

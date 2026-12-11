@@ -37,6 +37,12 @@ interface DeviceGateway {
     // ---- Extended phone capabilities ---------------------------------------------------
 
     suspend fun readClipboard(): String? = null
+
+    /**
+     * Shows a notification with up to three answer buttons and suspends until one is tapped or [timeoutMs] passes.
+     * Returns the chosen option, or null when nobody answered in time. The default (no screen) never answers.
+     */
+    suspend fun askOnPhone(title: String, message: String, options: List<String>, timeoutMs: Long): String? = null
     suspend fun showToast(text: String) = Unit
     suspend fun shareText(text: String, title: String) = Unit
     suspend fun setTorch(enabled: Boolean): Boolean = false
@@ -50,6 +56,36 @@ interface DeviceGateway {
         endMillis: Long,
         description: String,
     ): String? = null
+
+    // ---- Phone controls (no special access) ----
+    /** Model, Android version, storage, memory, screen and uptime. */
+    suspend fun getDeviceInfo(): Map<String, Any?> = emptyMap()
+    suspend fun setAlarm(hour: Int, minute: Int, label: String): Boolean = false
+    suspend fun startTimer(seconds: Int, label: String): Boolean = false
+    /** Opens the dialer with [number] filled in; the person presses call. */
+    suspend fun dial(number: String): Boolean = false
+    /** play_pause, play, pause, next, previous or stop. */
+    suspend fun mediaKey(action: String): Boolean = false
+    /** normal, vibrate or silent. Null when done, otherwise why it could not. */
+    suspend fun setRingerMode(mode: String): String? = "Ringer control is not available here."
+    /** Opens a draft in the mail app; the person sends it. */
+    suspend fun composeEmail(to: List<String>, subject: String, body: String): Boolean = false
+
+    // ---- Phone settings and readings ----
+    /** off, priority, alarms or silence. Null when done, otherwise why not. */
+    suspend fun setDnd(mode: String): String? = "Do Not Disturb control is not available here."
+    /** brightness (0-100), auto_brightness (0/1), timeout (seconds) or rotate (0/1). Null when done. */
+    suspend fun setDisplay(setting: String, value: Int): String? = "Display control is not available here."
+    suspend fun openSettings(page: String): Boolean = false
+    /** notification, alarm or ringtone, for [seconds]. */
+    suspend fun playSound(sound: String, seconds: Int): Boolean = false
+    /** One reading; an "error" key says why there is none. */
+    suspend fun readSensor(sensor: String): Map<String, Any?> = mapOf("error" to "Sensors are not available here.")
+    /** Screen time per app; an "error" key says why there is none. */
+    suspend fun appUsage(days: Int, top: Int): Map<String, Any?> = mapOf("error" to "Usage access is not available here.")
+    suspend fun installedApps(): List<Map<String, Any?>> = emptyList()
+    /** [source] is a KaivoFlow file name or an https link; [target] home, lock or both. Null when done. */
+    suspend fun setWallpaper(source: String, target: String): String? = "Wallpaper control is not available here."
 }
 
 /** A gateway that refuses everything, used by tests and previews. */

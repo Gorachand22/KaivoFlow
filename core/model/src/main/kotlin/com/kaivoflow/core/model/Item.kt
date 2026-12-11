@@ -73,9 +73,6 @@ data class Item(
     /** Returns a copy with one attachment added or replaced. */
     fun withBinary(key: String, ref: BinaryDataRef): Item = copy(binary = binary + (key to ref))
 
-    /** Returns a copy with several attachments merged in. */
-    fun plusBinary(refs: Map<String, BinaryDataRef>): Item = copy(binary = binary + refs)
-
     /** Returns a copy with one attachment removed. */
     fun withoutBinary(key: String): Item = copy(binary = binary - key)
 

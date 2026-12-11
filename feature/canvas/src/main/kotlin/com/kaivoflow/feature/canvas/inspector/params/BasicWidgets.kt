@@ -147,7 +147,15 @@ fun TextParamField(
                 onValueChange = { raw ->
                     // Smart quotes are sanitised only for Url and Path (spec 2.1).
                     val t = if (kind.format == TextFormat.Url || kind.format == TextFormat.Path) raw.replace('“', '"').replace('”', '"').replace('‘', '\'').replace('’', '\'') else raw
-                    onChange(if (t.isEmpty()) null else ParamValue.Fixed(t))
+                    // n8n's rule: typing {{ in a fixed field turns it into an expression, so suggestions and the live preview
+                    // appear at once instead of the braces being saved as plain text.
+                    onChange(
+                        when {
+                            t.isEmpty() -> null
+                            t.contains("{{") && ParamModes.showsPearl(def) -> ParamValue.Expr(ExprAutoClose.close(t))
+                            else -> ParamValue.Fixed(t)
+                        },
+                    )
                 },
                 label = def.label, enabled = enabled, singleLine = !kind.multiline, minLines = if (kind.multiline) 3 else 1,
                 maxLines = if (kind.multiline) 8 else 1, placeholder = def.placeholder,
@@ -295,6 +303,9 @@ fun BooleanParamField(
 }
 
 /** Options of a Choice: static, or loaded through the engine with the states loading, empty, failed. */
+/** Option lists that the host loads (by loader name), e.g. the person's saved Flows for "Run another Flow". */
+val LocalDynamicOptions = androidx.compose.runtime.staticCompositionLocalOf<Map<String, OptionsState>> { emptyMap() }
+
 sealed interface OptionsState {
     data class Ready(val options: List<ParamOption>) : OptionsState
     data object Loading : OptionsState

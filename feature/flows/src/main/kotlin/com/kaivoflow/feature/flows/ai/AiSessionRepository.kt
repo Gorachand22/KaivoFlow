@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -203,6 +204,22 @@ class FileAiSessionRepository @Inject constructor(
                     sObj.put("subAgentId", s.subAgentId ?: JSONObject.NULL)
                     sObj.put("subAgentRole", s.subAgentRole ?: JSONObject.NULL)
                     sObj.put("subAgentStatus", s.subAgentStatus ?: JSONObject.NULL)
+                    sObj.put("subTaskName", s.subTaskName ?: JSONObject.NULL)
+                    if (s.subLog.isNotEmpty()) {
+                        val logArr = JSONArray()
+                        s.subLog.forEach { entry ->
+                            logArr.put(
+                                JSONObject()
+                                    .put("id", entry.id)
+                                    .put("kind", entry.kind.name)
+                                    .put("label", entry.label)
+                                    .put("ok", entry.ok)
+                                    .put("durationMs", entry.durationMs ?: JSONObject.NULL)
+                                    .put("detail", entry.detail ?: JSONObject.NULL),
+                            )
+                        }
+                        sObj.put("subLog", logArr)
+                    }
                     stepsArr.put(sObj)
                 }
                 thoughtObj.put("steps", stepsArr)
@@ -235,22 +252,10 @@ class FileAiSessionRepository @Inject constructor(
     }
 
     private fun deserializeSession(raw: String): AiSession {
-        val cleanJson = if (raw.contains("}{")) {
-            // Self-heal: extract the second/complete JSON object if multiple concatenated
-            val lastOpen = raw.lastIndexOf('{')
-            val matchingClose = raw.lastIndexOf('}')
-            if (lastOpen in 1..matchingClose) {
-                // Find matching boundary of last full object
-                raw.substring(raw.indexOf("}{") + 1)
-            } else {
-                raw.substringBefore("}{") + "}"
-            }
-        } else {
-            raw
-        }
-        val root = runCatching { JSONObject(cleanJson) }.getOrElse {
-            JSONObject(raw.substringBefore("}{") + "}")
-        }
+        // The session is the FIRST complete JSON object in the file. Files written by old builds can carry leftover bytes after
+        // it; reading from the "}{" seam picked up a single chat message instead and showed it as an empty "Conversation".
+        val root = JSONTokener(raw).nextValue() as? JSONObject ?: error("not a session object")
+        require(root.has("id") && root.has("messages")) { "not a session object" }
         val id = root.optString("id", UUID.randomUUID().toString())
         val title = root.optString("title", "Conversation")
         val flowId = if (root.has("flowId") && !root.isNull("flowId")) root.getString("flowId") else null
@@ -307,6 +312,20 @@ class FileAiSessionRepository @Inject constructor(
                                         subAgentId = if (stepJson.has("subAgentId") && !stepJson.isNull("subAgentId")) stepJson.getString("subAgentId") else null,
                                         subAgentRole = if (stepJson.has("subAgentRole") && !stepJson.isNull("subAgentRole")) stepJson.getString("subAgentRole") else null,
                                         subAgentStatus = if (stepJson.has("subAgentStatus") && !stepJson.isNull("subAgentStatus")) stepJson.getString("subAgentStatus") else null,
+                                        subTaskName = if (stepJson.has("subTaskName") && !stepJson.isNull("subTaskName")) stepJson.getString("subTaskName") else null,
+                                        subLog = stepJson.optJSONArray("subLog")?.let { arr ->
+                                            (0 until arr.length()).mapNotNull { i ->
+                                                val e = arr.optJSONObject(i) ?: return@mapNotNull null
+                                                SubAgentLogEntry(
+                                                    id = e.optString("id", UUID.randomUUID().toString()),
+                                                    kind = runCatching { SubAgentLogEntry.Kind.valueOf(e.optString("kind")) }.getOrDefault(SubAgentLogEntry.Kind.Tool),
+                                                    label = e.optString("label", ""),
+                                                    ok = e.optBoolean("ok", true),
+                                                    durationMs = if (e.has("durationMs") && !e.isNull("durationMs")) e.getLong("durationMs") else null,
+                                                    detail = if (e.has("detail") && !e.isNull("detail")) e.getString("detail") else null,
+                                                )
+                                            }
+                                        }.orEmpty(),
                                     )
                                 )
                             }

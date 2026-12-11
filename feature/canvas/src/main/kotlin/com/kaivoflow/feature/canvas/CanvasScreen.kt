@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,6 +108,10 @@ fun CanvasScreen(
     onOpenRunHistory: () -> Unit,
     onOpenCredentials: () -> Unit = {},
     onOpenAiAssistant: (String) -> Unit = {},
+    /** Opens Ask AI on this Flow with a prepared request (the card's "Fix with AI"). */
+    onFixWithAi: (flowId: String, prompt: String) -> Unit = { id, _ -> onOpenAiAssistant(id) },
+    /** Opens this Flow's monitor dashboard. */
+    onOpenMonitor: (flowId: String) -> Unit = {},
     /** Hosts the publish sheet; the app passes `PublishSheetEntry` (this module cannot depend on feature:flows). */
     publishEntry: @Composable (flowId: String?, onDismiss: () -> Unit, onFix: (com.kaivoflow.core.engine.ValidationIssue) -> Unit) -> Unit = { _, _, _ -> },
     viewModel: CanvasViewModel = hiltViewModel(),
@@ -297,16 +303,24 @@ fun CanvasScreen(
                                     if (isDragging) {
                                         viewModel.moveStep(stepId, currentWorldPos.first, currentWorldPos.second)
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    } else {
+                                    } else if (!change.isConsumed) {
                                         change.consume()
-                                        viewModel.openInspector(stepId)
+                                        // Tap opens the Step; a long press selects it and shows the node toolbar
+                                        // (test, switch off, add after, delete, more), the phone's version of n8n's hover bar.
+                                        if (change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.selectStep(stepId)
+                                        } else {
+                                            viewModel.openInspector(stepId)
+                                        }
                                     }
                                     break
                                 }
 
                                 val deltaScreen = change.position - lastScreen
                                 lastScreen = change.position
-                                totalDragDistance += (change.position - startScreen).getDistance()
+                                // Distance from where the finger went down, not a running sum: a still finger must never become a drag.
+                                totalDragDistance = (change.position - startScreen).getDistance()
 
                                 if (!isDragging && totalDragDistance > touchSlop) {
                                     isDragging = true
@@ -351,7 +365,8 @@ fun CanvasScreen(
 
                                 val deltaScreen = change.position - lastScreen
                                 lastScreen = change.position
-                                totalDragDistance += (change.position - startScreen).getDistance()
+                                // Distance from where the finger went down, not a running sum: a still finger must never become a drag.
+                                totalDragDistance = (change.position - startScreen).getDistance()
 
                                 if (!isDragging && totalDragDistance > touchSlop) {
                                     isDragging = true
@@ -373,10 +388,15 @@ fun CanvasScreen(
 
                         // 4. Empty Canvas: Pan & Pinch-to-Zoom
                         transform.beginInteraction()
+                        var panned = 0f
                         while (true) {
                             val event = awaitPointerEvent()
                             if (event.changes.all { !it.pressed }) {
                                 transform.endInteraction()
+                                // A plain tap on empty canvas clears the selection and hides the node toolbar.
+                                // A tap a child already handled (a node toolbar button) must not hide that toolbar.
+                                val handledByChild = event.changes.any { it.isConsumed }
+                                if (panned < viewConfiguration.touchSlop && !handledByChild) viewModel.selectStep(null)
                                 break
                             }
                             if (event.changes.size >= 2) {
@@ -388,6 +408,7 @@ fun CanvasScreen(
                             }
                             val pan = event.calculatePan()
                             if (pan != Offset.Zero) {
+                                panned += pan.getDistance()
                                 transform.onPan(pan.x, pan.y)
                                 event.changes.forEach { it.consume() }
                             }
@@ -548,6 +569,35 @@ fun CanvasScreen(
                             selected = state.selectedStepId == step.id,
                             isPressed = pressedStepId == step.id,
                             onRename = { viewModel.openStepRename(step.id) },
+                            onFixWithAi = if (state.run.isRunning) null else ({
+                                viewModel.fixWithAiPrompt(step.id)?.let { prompt -> onFixWithAi(state.flowId, prompt) }
+                            }),
+                        )
+                    }
+                    // n8n-style toolbar over the selected Step: test, switch off, add after, delete, and a menu for the rest.
+                    if (state.selectedStepId == step.id && !state.run.isRunning) {
+                        com.kaivoflow.feature.canvas.render.NodeToolbar(
+                            disabled = step.isDisabled,
+                            isTrigger = step.isTrigger,
+                            actions = com.kaivoflow.feature.canvas.render.NodeActions(
+                                onTest = { viewModel.testFromHere(step.id) },
+                                onToggleDisabled = { viewModel.toggleStepDisabled(step.id) },
+                                onDelete = { viewModel.deleteStep(step.id) },
+                                onOpen = { viewModel.openInspector(step.id) },
+                                onRename = { viewModel.openStepRename(step.id) },
+                                onDuplicate = { viewModel.duplicateStep(step.id) },
+                                onAddAfter = { viewModel.openStepPicker(step.id) },
+                                onConvertToSubflow = if (step.isTrigger) null else ({ viewModel.convertToSubflow(step.id) }),
+                            ),
+                            modifier = Modifier.graphicsLayer {
+                                translationX = currentPos.first * pixelScale
+                                // Above the card, unless that would put it under the top bar: then just below the card.
+                                val above = currentPos.second * pixelScale - 58.dp.toPx()
+                                val screenTop = transform.panY + above * transform.zoom
+                                translationY = if (screenTop < 120.dp.toPx()) {
+                                    (currentPos.second + (cardHeights[step.id] ?: 120f)) * pixelScale + 10.dp.toPx()
+                                } else above
+                            },
                         )
                     }
                 }
@@ -804,6 +854,16 @@ fun CanvasScreen(
                 } else ExitTransition.None,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    state.replayingRun?.let { past ->
+                        PastRunBanner(
+                            run = past,
+                            animating = state.isReplayAnimating,
+                            onReplay = { viewModel.showRunOnCanvas(past, animate = true) },
+                            onPinTrigger = { viewModel.pinTriggerDataFromRun(past) },
+                            onBackToLive = { viewModel.stopReplay() },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     RunHud(
                         run = state.run,
                         flowName = state.flowName.ifBlank { "Flow" },
@@ -832,15 +892,27 @@ fun CanvasScreen(
                     }
                 }
                 Spacer(Modifier.size(12.dp))
-                GoldButton(
-                    modifier = Modifier
-                        .clip(KaivoShapes.pill)
-                        .goldSweep(trigger = state.run.runId?.takeIf { state.run.isRunning }),
-                    text = if (state.run.isRunning) "Running…" else "Run",
-                    icon = if (state.run.isRunning) "pause" else "play",
-                    enabled = state.canRun || state.run.isRunning,
-                    onClick = { if (state.run.isRunning) viewModel.cancelRun() else viewModel.run() },
-                )
+                // While a Run is going the button becomes Stop (a square), so the whole Flow can be halted mid-way.
+                androidx.compose.animation.AnimatedContent(
+                    targetState = state.run.isRunning,
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.85f)) togetherWith
+                            (androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.85f))
+                    },
+                    label = "run-stop",
+                ) { running ->
+                    if (running) {
+                        StopRunButton(onStop = viewModel::cancelRun)
+                    } else {
+                        GoldButton(
+                            modifier = Modifier.clip(KaivoShapes.pill),
+                            text = "Run",
+                            icon = "play",
+                            enabled = state.canRun,
+                            onClick = viewModel::run,
+                        )
+                    }
+                }
             }
         }
 
@@ -884,6 +956,14 @@ fun CanvasScreen(
         if (openInspector != null && session != null && session.stepId == openInspector.stepId) {
             val node = openInspector.node
             val spec = registry.spec(node.type)
+            val otherFlows by viewModel.otherFlows.collectAsStateWithLifecycle()
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.kaivoflow.feature.canvas.inspector.params.LocalDynamicOptions provides mapOf(
+                    com.kaivoflow.core.nodes.flow.composition.SubFlowNode.FLOWS_LOADER to
+                        (if (otherFlows.isEmpty()) com.kaivoflow.feature.canvas.inspector.params.OptionsState.Empty
+                        else com.kaivoflow.feature.canvas.inspector.params.OptionsState.Ready(otherFlows)),
+                ),
+            ) {
             StepInspector(
                 session = session,
                 node = node,
@@ -903,6 +983,7 @@ fun CanvasScreen(
                     flowName = state.flowName,
                 ),
             )
+            }
         }
 
         // The activate toggle opens the shared publish sheet (hosted by the app: feature:flows depends on this module).
@@ -924,6 +1005,13 @@ fun CanvasScreen(
                 onDismiss = viewModel::closeExecutions,
                 onOpenStep = { stepId, runId -> viewModel.closeExecutions(); viewModel.openInspector(stepId, runId) },
                 onTestFromHere = viewModel::testFromHere,
+                onReplay = { viewModel.showRunOnCanvas(it, animate = true) },
+                onShowOnCanvas = { viewModel.showRunOnCanvas(it, animate = false) },
+                onPinTrigger = viewModel::pinTriggerDataFromRun,
+                onPinStep = viewModel::pinStepFromRun,
+                pinnedCount = state.steps.count { it.isPinned },
+                onUnpinAll = viewModel::unpinAll,
+                onOpenMonitor = { viewModel.closeExecutions(); onOpenMonitor(state.flowId) },
             )
         }
 
@@ -945,6 +1033,9 @@ fun CanvasScreen(
                 isActive = state.isActive,
                 lastSavedAt = state.lastSavedAt,
                 onDismiss = viewModel::dismissInfoDialog,
+                errorFlowId = state.errorFlowId,
+                errorFlowChoices = viewModel.otherFlows.collectAsStateWithLifecycle().value,
+                onErrorFlowChange = viewModel::setErrorFlow,
             )
         }
 
@@ -1076,4 +1167,90 @@ private fun findStickyNote(
         }
     }
     return null
+}
+
+/** The Run button while a Run is going: a red pill with a square, pulsing softly, that stops the whole Flow. */
+/** Shown while the canvas displays a stored Run: when it ran, replay it, reuse its trigger data, or go back to live. */
+@Composable
+private fun PastRunBanner(
+    run: com.kaivoflow.core.model.RunRecord,
+    animating: Boolean,
+    onReplay: () -> Unit,
+    onPinTrigger: () -> Unit,
+    onBackToLive: () -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    val time = remember(run.startedAt) {
+        java.text.SimpleDateFormat("HH:mm, dd MMM", java.util.Locale.getDefault()).format(java.util.Date(run.startedAt))
+    }
+    // Solid, not glass: it sits over cards, and their text must never show through it.
+    run {
+        Row(
+            Modifier
+                .clip(KaivoShapes.pill)
+                .background(colors.surfaceAtelier)
+                .border(1.dp, colors.royalGold.copy(alpha = 0.35f), KaivoShapes.pill)
+                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(KaivoIcons.icon("history"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    if (animating) "Replaying run" else "Past run",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                    color = colors.inkPrimary,
+                    maxLines = 1,
+                )
+                Text(time, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkMuted, maxLines = 1)
+            }
+            Spacer(Modifier.width(6.dp))
+            BannerAction("play", "Replay", enabled = !animating, onClick = onReplay)
+            BannerAction("pushPin", "Pin input", enabled = !animating, onClick = onPinTrigger)
+            BannerAction("close", "Live", enabled = true, onClick = onBackToLive)
+        }
+    }
+}
+
+@Composable
+private fun BannerAction(icon: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = KaivoTheme.colors
+    Column(
+        Modifier
+            .clip(KaivoShapes.chip)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(KaivoIcons.icon(icon), contentDescription = null, tint = if (enabled) colors.royalGold else colors.inkMuted, modifier = Modifier.size(18.dp))
+        Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = if (enabled) colors.inkSecondary else colors.inkMuted, maxLines = 1)
+    }
+}
+
+@Composable
+private fun StopRunButton(onStop: () -> Unit) {
+    val colors = KaivoTheme.colors
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "stop-pulse")
+    val glow by pulse.animateFloat(
+        initialValue = 0.25f, targetValue = 0.6f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900), androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "stop-glow",
+    )
+    Row(
+        Modifier
+            .border(2.dp, colors.statusError.copy(alpha = glow), KaivoShapes.pill)
+            .clip(KaivoShapes.pill)
+            .background(colors.statusError)
+            .androidClickable(onStop)
+            .semantics { contentDescription = "Stop this Run" }
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(14.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(androidx.compose.ui.graphics.Color.White))
+        Spacer(Modifier.size(10.dp))
+        Text("Stop", style = androidx.compose.material3.MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = androidx.compose.ui.graphics.Color.White)
+    }
 }

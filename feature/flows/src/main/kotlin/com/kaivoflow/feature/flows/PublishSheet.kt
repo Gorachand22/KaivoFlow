@@ -74,7 +74,41 @@ data class PublishUiState(
 @HiltViewModel
 class PublishViewModel @Inject constructor(
     private val activation: ActivationManager,
+    private val battery: com.kaivoflow.core.work.BatteryHealth,
 ) : ViewModel() {
+    /**
+     * The Android screen that fixes a background-readiness warning in one tap, or null when the warning is about the Flow
+     * itself. These are the settings that decide whether a Flow still runs with the screen off and the phone locked.
+     */
+    fun fixIntent(context: android.content.Context, code: String): android.content.Intent? {
+        val pkg = android.net.Uri.parse("package:${context.packageName}")
+        return when (code) {
+            "battery_optimisation" ->
+                android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkg)
+            "exact_alarm_missing" -> if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(pkg)
+            } else null
+            "notifications_blocked" ->
+                android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            "oem_autostart_unverified" -> battery.autostartIntent()
+            else -> null
+        }
+    }
+
+    fun openFix(context: android.content.Context, code: String): Boolean =
+        battery.open(context, fixIntent(context, code))
+
+    /** Checks again after the person comes back from a settings screen, keeping what they already acknowledged. */
+    fun refresh(flowId: String) {
+        val ack = _state.value.acknowledged
+        if (_state.value.loading || _state.value.busy || _state.value.result?.ok == true) return
+        viewModelScope.launch {
+            val p = activation.preview(flowId)
+            _state.value = _state.value.copy(preview = p, acknowledged = ack)
+        }
+    }
+
     private val _state = MutableStateFlow(PublishUiState())
     val state: StateFlow<PublishUiState> = _state.asStateFlow()
 
@@ -114,6 +148,20 @@ fun PublishSheet(
     val colors = KaivoTheme.colors
     val state by viewModel.state.collectAsState()
     LaunchedEffect(flowId) { viewModel.load(flowId) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Back from Android's settings: the background-readiness notes update on their own.
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner, flowId) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.refresh(flowId)
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    val fixer: (ValidationIssue) -> Unit = { issue ->
+        if (viewModel.fixIntent(context, issue.code) != null) viewModel.openFix(context, issue.code) else onFix(issue)
+    }
+    val canFix: (ValidationIssue) -> Boolean = { viewModel.fixIntent(context, it.code) != null }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = colors.surfaceAtelier, dragHandle = { SheetDragHandle(Modifier.padding(top = 12.dp, bottom = 8.dp)) }) {
@@ -146,7 +194,7 @@ fun PublishSheet(
                         PublishPhase.Missing -> Text("This Flow no longer exists.", color = colors.inkSecondary)
                         PublishPhase.Published -> if (result != null) PublishedResult(result, onDismiss)
                         PublishPhase.Checklist -> if (preview != null) {
-                            Checklist(state, preview, onFix, onAck = viewModel::acknowledge, onPublish = { viewModel.publish(flowId) }, result = result)
+                            Checklist(state, preview, fixer, canFix, onAck = viewModel::acknowledge, onPublish = { viewModel.publish(flowId) }, result = result)
                         }
                     }
                 }
@@ -162,6 +210,7 @@ private fun Checklist(
     state: PublishUiState,
     preview: PublishPreview,
     onFix: (ValidationIssue) -> Unit,
+    canFix: (ValidationIssue) -> Boolean,
     onAck: () -> Unit,
     onPublish: () -> Unit,
     result: ActivationResult?,
@@ -192,7 +241,7 @@ private fun Checklist(
     }
     if (report.warnings.isNotEmpty()) {
         Spacer(Modifier.height(16.dp)); SectionHeader("Worth knowing")
-        report.warnings.forEachIndexed { i, issue -> Box(Modifier.staggeredEntrance(i, key = issue.message)) { IssueRow(issue, BadgeKind.Warning, null, onFix) } }
+        report.warnings.forEachIndexed { i, issue -> Box(Modifier.staggeredEntrance(i, key = issue.message)) { IssueRow(issue, BadgeKind.Warning, if (canFix(issue)) "Fix" else null, onFix) } }
     }
     if (result != null && result.status == ActivationStatus.ArmFailed) {
         Spacer(Modifier.height(16.dp)); SectionHeader("Could not start")

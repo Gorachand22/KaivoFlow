@@ -298,5 +298,34 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
     }
 }
 
+/**
+ * 7 -> 8: the run history of one Flow is always read as "this Flow, newest first", so runs get one (flowId, startedAt) index
+ * instead of a flowId-only one. Rows left behind by Flows deleted before deletes cascaded are removed once.
+ */
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS index_runs_flowId")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_runs_flowId_startedAt ON runs (flowId, startedAt)")
+        val orphan = "NOT IN (SELECT id FROM flows)"
+        // Agent runs are stored under the agent's compiled Flow id ("agent:<id>"), which is a real Flow row too.
+        listOf(
+            "step_executions", "step_pins", "runs", "flow_versions", "flow_lifecycle_log", "trigger_registration",
+            "spark_inbox", "schedule_state", "expected_run", "expected_run_daily",
+        ).forEach { table -> db.execSQL("DELETE FROM $table WHERE flowId $orphan") }
+    }
+}
+
 /** Ordered, contiguous list from the oldest known schema to [KaivoDatabase] current version. */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+/** Schema 9: on-phone knowledge bases for the AI Steps (Knowledge base, Answer from my knowledge). */
+val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `knowledge_chunks` (`collection` TEXT NOT NULL, `id` TEXT NOT NULL, `docId` TEXT NOT NULL, " +
+                "`title` TEXT NOT NULL, `text` TEXT NOT NULL, `metadata` TEXT NOT NULL, `embedding` BLOB, `embeddingModel` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`collection`, `id`))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_chunks_collection_docId` ON `knowledge_chunks` (`collection`, `docId`)")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)

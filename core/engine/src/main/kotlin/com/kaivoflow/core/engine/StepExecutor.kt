@@ -124,13 +124,6 @@ data class StepContext(
 
     fun scope(index: Int = 0): Map<String, Any?> = scopeBuilder.build(input, index, step.name)
 
-    @Suppress("DEPRECATION")
-    fun stringParam(key: String, params: Map<String, Any?> = params()): String = Values.asString(params[key])
-
-    @Suppress("DEPRECATION")
-    fun requireParam(key: String, params: Map<String, Any?> = params()): Any =
-        params[key] ?: throw StepExecutionException(step.id, step.name, "missing \"$key\"")
-
     /** Credential lookup by the id stored on the Step, e.g. `credentials.openai`. */
     suspend fun credential(key: String = "credential"): Map<String, String> {
         val params = legacyParamsFor(0)

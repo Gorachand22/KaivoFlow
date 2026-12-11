@@ -142,7 +142,8 @@ class RoomFlowRepository(
     }
 
     override suspend fun delete(id: String): Unit = withContext(io) {
-        flowDao.delete(id)
+        // The Flow and everything it owns (runs, step data, pins, versions, inbox, schedules, registrations) in one go.
+        flowDao.deleteCascade(id)
         runCatching {
             storageDir?.resolve("flows")?.resolve("$id.json")?.delete()
         }
@@ -575,7 +576,7 @@ class RoomWorkflowGroupRepository(
     }
 
     override suspend fun delete(id: String): Unit = withContext(io) {
-        dao.delete(id)
+        dao.deleteCascade(id)
     }
 }
 

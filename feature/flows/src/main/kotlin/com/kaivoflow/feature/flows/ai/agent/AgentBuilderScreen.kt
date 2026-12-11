@@ -89,6 +89,10 @@ import java.util.Locale
 fun AgentBuilderScreen(
     viewModel: AgentBuilderViewModel,
     onNavigateBack: () -> Unit,
+    /** Opens Ask AI with a prepared request about this agent (saved first, so Ask AI reads the latest version). */
+    onAskAi: (prompt: String) -> Unit = {},
+    /** Opens this agent's monitor dashboard. */
+    onOpenMonitor: (agentId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
     val colors = KaivoTheme.colors
@@ -131,6 +135,24 @@ fun AgentBuilderScreen(
                 onTestClick = { viewModel.toggleTestSheet(true) },
             )
 
+            AskAiAgentBanner(
+                onClick = {
+                    val agent = state.agent
+                    if (state.availableAgents.any { it.id == agent.id }) {
+                        // A saved agent: save the latest edits, then let Ask AI review and improve that exact agent.
+                        viewModel.saveAgent {
+                            onAskAi(
+                                "Review my agent \"${agent.name}\" (agentId: ${agent.id}): its instructions, tools and last tests. " +
+                                    "Tell me what would make it better, then make those changes and test it once.",
+                            )
+                        }
+                    } else {
+                        // A blank draft is never saved just to open Ask AI; Ask AI designs the agent with the person instead.
+                        onAskAi("Help me design a new AI agent. Ask me what it should do, then build it with the right tools and test it once.")
+                    }
+                },
+            )
+
             state.credentialError?.let { msg ->
                 Text(
                     text = msg,
@@ -140,7 +162,7 @@ fun AgentBuilderScreen(
                 )
             }
 
-            // Tabs matching Screenshot: Build | Knowledge | Sessions | Settings
+            // Tabs: Build | Knowledge | Sessions | Settings
             AgentTabRow(
                 selectedTab = state.currentTab,
                 onTabSelected = viewModel::setTab,
@@ -180,6 +202,7 @@ fun AgentBuilderScreen(
                             onRemoveSubAgent = viewModel::removeSubAgent,
                             onAddSkill = { showAddSkillDialog = true },
                             onRemoveSkill = viewModel::removeSkill,
+                            onToggleSkill = viewModel::toggleSkill,
                             onToggleWebSearch = viewModel::toggleWebSearch,
                             onToggleCrossSessionMemory = viewModel::toggleCrossSessionMemory,
                         )
@@ -195,6 +218,7 @@ fun AgentBuilderScreen(
                         AgentSessionsTabView(
                             sessions = state.allSessions,
                             onTestClick = { viewModel.toggleTestSheet(true) },
+                            onOpenMonitor = { viewModel.saveAgent { onOpenMonitor(state.agent.id) } },
                         )
                     }
                     AgentBuilderTab.Settings -> {
@@ -311,8 +335,8 @@ fun AgentBuilderScreen(
     if (showAddSkillDialog) {
         AddSkillDialog(
             onDismiss = { showAddSkillDialog = false },
-            onAdd = { skillName ->
-                viewModel.addSkill(skillName)
+            onAdd = { skillName, description, instructions ->
+                viewModel.addSkill(skillName, description, instructions)
                 showAddSkillDialog = false
             },
         )
@@ -426,7 +450,7 @@ private fun AgentHeaderCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Orange Sun/Sparkle Badge matching Screenshot
+        // Sparkle badge
         Box(
             modifier = Modifier
                 .size(46.dp)
@@ -554,6 +578,7 @@ private fun AgentBuildTabView(
     onRemoveSubAgent: (String) -> Unit,
     onAddSkill: () -> Unit,
     onRemoveSkill: (String) -> Unit,
+    onToggleSkill: (String) -> Unit,
     onToggleWebSearch: (Boolean) -> Unit,
     onToggleCrossSessionMemory: (Boolean) -> Unit,
 ) {
@@ -574,13 +599,13 @@ private fun AgentBuildTabView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Starter Templates",
+                        text = "Start from a ready agent",
                         style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = colors.inkPrimary,
                     )
                     Text(
-                        text = "Tap to load draft",
+                        text = "Tap one to fill everything in, then change what you like",
                         style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                         color = colors.inkSecondary,
                     )
@@ -632,7 +657,7 @@ private fun AgentBuildTabView(
 
         // Section 1: Model & instructions (matching Reference)
         item {
-            CardSection(title = "Model & instructions") {
+            CardSection(title = "Brain and instructions") {
                 val selectedCred = credentials.find { it.id == selectedCredentialId }
                     ?: credentials.firstOrNull { it.type.contains("openai", ignoreCase = true) }
                     ?: credentials.firstOrNull()
@@ -649,7 +674,7 @@ private fun AgentBuildTabView(
                         Text(text = " *", color = colors.royalGold, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = if (isDiscoveringModels) "Discovering available models..." else "What model this agent uses",
+                        text = if (isDiscoveringModels) "Finding the models your key can use…" else "The AI model that thinks for this agent",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = if (isDiscoveringModels) colors.royalGold else colors.inkSecondary,
                     )
@@ -721,7 +746,7 @@ private fun AgentBuildTabView(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "SAVED CREDENTIALS",
+                                            "YOUR SAVED KEYS",
                                             style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = colors.inkSecondary,
@@ -822,7 +847,7 @@ private fun AgentBuildTabView(
                         Text(text = " *", color = colors.royalGold, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "What this agent should do",
+                        text = "Instructions",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
@@ -837,38 +862,40 @@ private fun AgentBuildTabView(
                         multiline = true,
                         minLines = 4,
                         maxLines = 8,
-                        placeholder = "Describe what this agent should do, its tone, constraints, and output format...",
+                        placeholder = "Example: You are the assistant of Sharma Kirana Store. Answer stock and price questions in Hinglish, keep it short, never promise delivery times.",
                         showLabel = false,
                     )
                 }
             }
         }
 
-        // Section 2: Skills (matching Screenshot 1)
+        // Section 2: Skills
         item {
             CardSection(
                 title = "Skills",
-                subtitle = "Coming soon. Skills you add are saved, but they do not change how the agent runs yet",
-                headerBadge = "Coming soon",
+                subtitle = "Ready-made know-how, like writing a polite reply or reading an invoice. The agent opens a skill only when a task needs it. Tap to switch one on or off.",
+                headerBadge = if (agent.skills.isEmpty()) null else "${agent.skills.count { it.isEnabled && it.instructions.isNotBlank() }} active",
             ) {
                 if (agent.skills.isNotEmpty()) {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(agent.skills) { skill ->
+                            val usable = skill.isEnabled && skill.instructions.isNotBlank()
                             Row(
                                 modifier = Modifier
                                     .clip(KaivoShapes.chip)
                                     .background(colors.canvasVoid)
-                                    .border(1.dp, colors.hairline, KaivoShapes.chip)
+                                    .border(1.dp, if (usable) colors.royalGold else colors.hairline, KaivoShapes.chip)
+                                    .clickable { onToggleSkill(skill.id) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = skill.name,
+                                    text = if (skill.instructions.isBlank()) "${skill.name} (no instructions)" else skill.name,
                                     style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                                    color = colors.inkPrimary,
+                                    color = if (usable) colors.inkPrimary else colors.inkSecondary,
                                 )
                                 Icon(
                                     KaivoIcons.icon("close"),
@@ -886,7 +913,6 @@ private fun AgentBuildTabView(
 
                 OutlinedButton(
                     onClick = onAddSkill,
-                    enabled = false,
                     shape = KaivoShapes.chip,
                     border = BorderStroke(1.dp, colors.hairline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
@@ -897,11 +923,11 @@ private fun AgentBuildTabView(
             }
         }
 
-        // Section 3: Triggers (matching Screenshot 1)
+        // Section 3: Triggers
         item {
             CardSection(
                 title = "Triggers",
-                subtitle = "Where and when this agent runs",
+                subtitle = "What starts this agent: a time, a message, a phone event or a web call",
                 headerBadge = "🧪",
             ) {
                 OutlinedButton(
@@ -970,11 +996,11 @@ private fun AgentBuildTabView(
             }
         }
 
-        // Section 4: Capabilities (matching Screenshot 1)
+        // Section 4: Capabilities
         item {
             CardSection(
                 title = "Capabilities",
-                subtitle = "What this agent can do and how it does it",
+                subtitle = "Actions this agent may take, like sending a notification or reading a table",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -1024,7 +1050,7 @@ private fun AgentBuildTabView(
                                     Text(tool.name, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
                                     Text(
                                         text = when {
-                                            !real -> "Not available yet. Remove it to publish."
+                                            !real -> "This tool cannot run on this phone. Remove it to publish."
                                             tool.allowUnattended -> "May act on its own when the agent runs 24/7"
                                             else -> "Asks you first. Skipped when the agent runs 24/7"
                                         },
@@ -1057,7 +1083,7 @@ private fun AgentBuildTabView(
                 if (agent.subAgents.agents.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Sub-agents (${agent.subAgents.agents.size})",
+                        text = "Helper agents (${agent.subAgents.agents.size})",
                         style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = colors.inkSecondary,
@@ -1078,7 +1104,7 @@ private fun AgentBuildTabView(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(subAgent.name, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
                                     Text(
-                                        text = if (subAgent.useWhen.isNotBlank()) subAgent.useWhen else "Specialist sub-agent",
+                                        text = if (subAgent.useWhen.isNotBlank()) subAgent.useWhen else "Helper agent",
                                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                                         color = colors.inkSecondary,
                                         maxLines = 1,
@@ -1118,13 +1144,13 @@ private fun AgentBuildTabView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Web search (Coming soon)",
+                            text = "Web search",
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.inkPrimary,
                         )
                         Text(
-                            text = "Searches the web for up-to-date headlines and answers. Disabled by default.",
+                            text = "Looks up quick facts and answers on the web (DuckDuckGo). Off by default.",
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -1139,7 +1165,7 @@ private fun AgentBuildTabView(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = if (agent.webSearchEnabled) "Enabled (Preview)" else "Disabled (Default)",
+                            text = if (agent.webSearchEnabled) "On" else "Off",
                             style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (agent.webSearchEnabled) Color.Black else colors.inkPrimary,
@@ -1149,13 +1175,13 @@ private fun AgentBuildTabView(
             }
         }
 
-        // Section 5: Session memory (matching Screenshot 1)
+        // Section 5: Session memory
         item {
             CardSection(
                 title = "Memory",
             ) {
                 Text(
-                    text = "Every run starts fresh unless cross-session memory is switched on",
+                    text = "Without memory, every conversation starts fresh.",
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
                 )
@@ -1169,13 +1195,13 @@ private fun AgentBuildTabView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Cross-session memory",
+                            text = "Remember conversations",
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.inkPrimary,
                         )
                         Text(
-                            text = "Remembers useful details about each user across sessions, such as their preferences, decisions, and previous work",
+                            text = "Keeps each person's chat history on this phone, so the agent remembers what they said last time. Forgotten after 30 days without use.",
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -1208,11 +1234,11 @@ private fun AgentKnowledgeTabView(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Card 1: Knowledge base (matching Screenshot 2)
+        // Card 1: Knowledge base
         item {
             CardSection(
                 title = "Knowledge base",
-                subtitle = "Notes you add here are sent to the model with every run, as part of its instructions",
+                subtitle = "Facts the agent should know: price lists, FAQs, policies, timings. Small notes go with every question; long ones are searched.",
             ) {
                 // Dashed border upload area
                 Box(
@@ -1243,13 +1269,13 @@ private fun AgentKnowledgeTabView(
                             modifier = Modifier.size(36.dp),
                         )
                         Text(
-                            text = "No files uploaded",
+                            text = "No notes yet",
                             style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.inkPrimary,
                         )
                         Text(
-                            text = "Upload CSV, PDF, Markdown, or TXT files this agent can search and read",
+                            text = "Paste your price list, FAQ or shop rules. The agent answers from them instead of guessing.",
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -1264,7 +1290,7 @@ private fun AgentKnowledgeTabView(
                             ),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         ) {
-                            Text("Upload file", fontWeight = FontWeight.Bold)
+                            Text("Add a note", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1296,21 +1322,21 @@ private fun AgentKnowledgeTabView(
             }
         }
 
-        // Card 2: Memory (matching Screenshot 2)
+        // Card 2: Memory
         item {
             CardSection(
                 title = "Memory",
-                subtitle = "Cross-session memory keeps recent messages while the app is running",
+                subtitle = "Saved on this phone, never on a server",
             ) {
                 Text(
-                    text = "Memory is not listed here yet. Coming soon.",
+                    text = "Switch on Remember conversations in the Build tab. Each person or chat gets its own history, and nothing is shared between agents.",
                     style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                     color = colors.inkSecondary,
                 )
             }
         }
 
-        // Card 3: Advanced Accordion (matching Screenshot 2)
+        // Card 3: Advanced Accordion
         item {
             CardSection(
                 title = "Advanced",
@@ -1324,7 +1350,7 @@ private fun AgentKnowledgeTabView(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Coming soon: searching long files instead of sending everything. For now every note is sent in full.",
+                            text = "Short notes go with every request. When your notes add up to more than 6,000 characters, the agent searches them and reads only the parts that match the question.",
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -1339,30 +1365,34 @@ private fun AgentKnowledgeTabView(
 private fun AgentSessionsTabView(
     sessions: List<AgentSession>,
     onTestClick: () -> Unit,
+    onOpenMonitor: () -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
-    val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
+    val dateFormat = remember { SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()) }
+    val ok = sessions.count { it.status.equals("Success", true) }
+    val failed = sessions.size - ok
+    val avgMs = sessions.map { it.durationMs }.filter { it > 0 }.takeIf { it.isNotEmpty() }?.average()?.toLong()
+    val lastError = sessions.firstOrNull { !it.status.equals("Success", true) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = "Session History",
+                        text = "Runs & tests",
                         style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.inkPrimary,
                     )
                     Text(
-                        text = "Recent test runs and trigger invocations",
+                        text = "Every test and every real run of this agent",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
@@ -1370,13 +1400,43 @@ private fun AgentSessionsTabView(
                 Button(
                     onClick = onTestClick,
                     shape = KaivoShapes.chip,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.royalGold,
-                        contentColor = Color.Black,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Text("🧪 Test Run", fontWeight = FontWeight.Bold)
+                    Text("Test", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (sessions.isNotEmpty()) {
+            // At-a-glance health: success rate, volume, speed, and the newest failure.
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(KaivoShapes.medallion)
+                        .background(colors.surfaceCard)
+                        .border(1.dp, colors.hairline, KaivoShapes.medallion)
+                        .padding(14.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        MonitorStat("Success", "${ok * 100 / sessions.size}%", if (failed == 0) colors.statusSuccess else if (ok >= failed) colors.royalGold else colors.statusError)
+                        MonitorStat("Runs", sessions.size.toString(), colors.inkPrimary)
+                        MonitorStat("Failed", failed.toString(), if (failed == 0) colors.inkSecondary else colors.statusError)
+                        MonitorStat("Avg time", avgMs?.let { if (it < 1000) "${it}ms" else String.format(Locale.US, "%.1fs", it / 1000.0) } ?: "-", colors.inkPrimary)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Open full monitor",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                        color = colors.royalGold,
+                        modifier = Modifier.clip(KaivoShapes.chip).clickable(onClick = onOpenMonitor).padding(vertical = 4.dp),
+                    )
+                    if (lastError != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("Latest failure · ${dateFormat.format(Date(lastError.timestamp))}", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.statusError)
+                        Text(lastError.response, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = colors.inkSecondary, maxLines = 3)
+                    }
                 }
             }
         }
@@ -1390,74 +1450,91 @@ private fun AgentSessionsTabView(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "No execution history yet. Tap '🧪 Test Run' to try this agent.",
+                        text = "Nothing yet. Tap Test to try this agent.",
                         style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                         color = colors.inkSecondary,
                     )
                 }
             }
         } else {
-            items(sessions) { s ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(KaivoShapes.medallion)
-                        .background(colors.surfaceCard)
-                        .border(1.dp, colors.hairline, KaivoShapes.medallion)
-                        .padding(14.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(KaivoShapes.chip)
-                                        .background(colors.statusSuccess.copy(alpha = 0.2f))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = s.status,
-                                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                        color = colors.statusSuccess,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                Text(
-                                    text = "${s.durationMs}ms",
-                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                    color = colors.inkSecondary,
-                                )
-                            }
-                            Text(
-                                text = dateFormat.format(Date(s.timestamp)),
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                color = colors.inkSecondary,
-                            )
-                        }
-
-                        Text(
-                            text = "Prompt: ${s.prompt}",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.inkPrimary,
-                        )
-                        Text(
-                            text = s.response,
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 5,
-                        )
-                    }
-                }
-            }
+            items(sessions, key = { it.id }) { s -> SessionCard(s, dateFormat) }
         }
+    }
+}
+
+@Composable
+private fun MonitorStat(label: String, value: String, tint: Color) {
+    val colors = KaivoTheme.colors
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = androidx.compose.material3.MaterialTheme.typography.titleLarge, color = tint, fontWeight = FontWeight.Bold)
+        Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+    }
+}
+
+@Composable
+private fun SessionCard(s: AgentSession, dateFormat: SimpleDateFormat) {
+    val colors = KaivoTheme.colors
+    val success = s.status.equals("Success", true)
+    val tint = if (success) colors.statusSuccess else colors.statusError
+    var open by remember(s.id) { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(KaivoShapes.medallion)
+            .background(colors.surfaceCard)
+            .border(1.dp, if (success) colors.hairline else colors.statusError.copy(alpha = 0.4f), KaivoShapes.medallion)
+            .clickable { open = !open }
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier
+                    .clip(KaivoShapes.chip)
+                    .background(tint.copy(alpha = 0.15f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(if (success) "Success" else "Failed", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = tint, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                if (s.durationMs < 1000) "${s.durationMs}ms" else String.format(Locale.US, "%.1fs", s.durationMs / 1000.0),
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = colors.inkSecondary,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(dateFormat.format(Date(s.timestamp)), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+        }
+        Text(s.prompt, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary, maxLines = if (open) 20 else 2)
+        Text(s.response, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = colors.inkSecondary, maxLines = if (open) 60 else 3)
+    }
+}
+
+/** One tap to let Ask AI review, improve and test this agent, the same way it builds Flows. */
+@Composable
+private fun AskAiAgentBanner(onClick: () -> Unit) {
+    val colors = KaivoTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(KaivoShapes.medallion)
+            .background(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                    listOf(colors.royalGold.copy(alpha = 0.16f), colors.imperialAmethyst.copy(alpha = 0.16f)),
+                ),
+            )
+            .border(1.dp, colors.royalGold.copy(alpha = 0.35f), KaivoShapes.medallion)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(KaivoIcons.icon("sparkles"), contentDescription = null, tint = colors.royalGold, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Improve with Ask AI", style = androidx.compose.material3.MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+            Text("Ask AI reads the setup, fixes weak spots and tests it once", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+        }
+        Icon(KaivoIcons.icon("chevronRight"), contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1471,15 +1548,12 @@ private fun AgentSettingsTabView(
     onSubAgentsChange: (maxChildren: Int, customModelRouting: Boolean, lowModel: String, medModel: String, highModel: String) -> Unit,
 ) {
     val colors = KaivoTheme.colors
-    var reasoningEnabled by remember { mutableStateOf(false) }
-    var promptCachingEnabled by remember { mutableStateOf(true) }
     var customModelRouting by remember(subAgents.customModelRoutingEnabled) { mutableStateOf(subAgents.customModelRoutingEnabled) }
     var lowModel by remember(subAgents.lowDifficultyModel) { mutableStateOf(subAgents.lowDifficultyModel) }
     var medModel by remember(subAgents.mediumDifficultyModel) { mutableStateOf(subAgents.mediumDifficultyModel) }
     var highModel by remember(subAgents.highDifficultyModel) { mutableStateOf(subAgents.highDifficultyModel) }
-    var availableInMcp by remember { mutableStateOf(false) }
     var maxParallelSubAgents by remember(subAgents.maxChildren) { mutableStateOf(subAgents.maxChildren.toString()) }
-    var toolConcurrency by remember { mutableStateOf("5") }
+    var toolConcurrency by remember { mutableStateOf(settings.toolCallConcurrency.toString()) }
     var maxIterations by remember { mutableStateOf(settings.maxIterations.toString()) }
     var tokenBudget by remember { mutableStateOf(settings.maxTotalTokens.toString()) }
     var maxToolCalls by remember { mutableStateOf(settings.maxToolCalls.toString()) }
@@ -1489,36 +1563,16 @@ private fun AgentSettingsTabView(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Card 1: Monthly usage (matching Screenshot 3)
-        item {
-            CardSection(
-                title = "Monthly usage",
-                headerBadge = "Coming soon",
-            ) {
-                SettingRowAction(
-                    label = "Monthly budget",
-                    subtitle = "Maximum this agent can spend across all sessions each month",
-                    actionText = "Coming soon",
-                    onClick = {},
-                )
-                SettingRowAction(
-                    label = "Cost cap per session",
-                    subtitle = "Maximum a single session can spend. For now each run is limited by its token budget below",
-                    actionText = "Coming soon",
-                    onClick = {},
-                )
-            }
-        }
 
-        // Card 2: Sub-agents (matching reference platform architecture)
+        // Helper agents
         item {
             CardSection(
-                title = "Sub-agents",
-                subtitle = "Configure how specialist child agents are spawned and routed",
+                title = "Helper agents",
+                subtitle = "How this agent hands work to its helper agents",
             ) {
                 SettingInputRow(
-                    label = "Max parallel sub-agents",
-                    subtitle = "How many sub-agents this agent can run at the same time (1-20, default 10)",
+                    label = "Helper tasks per run",
+                    subtitle = "How many tasks it may hand to helpers in one run (1 to 20). Helpers share the same token limit.",
                     value = maxParallelSubAgents,
                     onValueChange = { input ->
                         maxParallelSubAgents = input
@@ -1528,8 +1582,8 @@ private fun AgentSettingsTabView(
                     enabled = true,
                 )
                 SettingToggleRow(
-                    label = "Custom model routing",
-                    subtitle = "Use different models for low, medium, or high difficulty tasks",
+                    label = "Pick a model by difficulty",
+                    subtitle = "Save money: a cheap model for easy work, a strong one for hard work",
                     checked = customModelRouting,
                     onCheckedChange = { checked ->
                         customModelRouting = checked
@@ -1541,8 +1595,8 @@ private fun AgentSettingsTabView(
                 if (customModelRouting) {
                     Spacer(Modifier.height(4.dp))
                     DifficultyModelPicker(
-                        label = "Low difficulty model",
-                        subtitle = "Fast, lightweight model for routine lookups and extraction",
+                        label = "Easy tasks",
+                        subtitle = "Quick lookups and copying details",
                         currentModel = lowModel,
                         availableModels = availableModels,
                         onSelect = { selected ->
@@ -1553,8 +1607,8 @@ private fun AgentSettingsTabView(
                     )
                     Spacer(Modifier.height(4.dp))
                     DifficultyModelPicker(
-                        label = "Medium difficulty model",
-                        subtitle = "Balanced model for data transformation and summaries",
+                        label = "Normal tasks",
+                        subtitle = "Summaries and reshaping data",
                         currentModel = medModel,
                         availableModels = availableModels,
                         onSelect = { selected ->
@@ -1565,8 +1619,8 @@ private fun AgentSettingsTabView(
                     )
                     Spacer(Modifier.height(4.dp))
                     DifficultyModelPicker(
-                        label = "High difficulty model",
-                        subtitle = "Most capable model for deep reasoning and code generation",
+                        label = "Hard tasks",
+                        subtitle = "Careful thinking and writing code",
                         currentModel = highModel,
                         availableModels = availableModels,
                         onSelect = { selected ->
@@ -1579,83 +1633,61 @@ private fun AgentSettingsTabView(
             }
         }
 
-        // Card 3: Available in MCP (matching Screenshot 3)
-        item {
-            CardSection(title = "Available in MCP", headerBadge = "Coming soon") {
-                SettingToggleRow(
-                    label = "Make this agent visible to AI Agents through local MCP",
-                    subtitle = "",
-                    checked = availableInMcp,
-                    onCheckedChange = { availableInMcp = it },
-                    enabled = false,
-                )
-            }
-        }
 
-        // Card 4: Advanced (matching Screenshot 3)
+        // Card 4: Advanced
         item {
             CardSection(
                 title = "Advanced",
-                subtitle = "Configure memory and tune how this agent runs",
+                subtitle = "Limits and thinking",
             ) {
-                // Memory model
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Memory model",
-                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.inkPrimary,
-                    )
-                    Text(
-                        text = "Coming soon. Memory always uses the agent model",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(KaivoShapes.chip)
-                            .background(colors.canvasVoid)
-                            .border(1.dp, colors.hairline, KaivoShapes.chip)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = agentModel.ifBlank { "Default Agent Model" },
-                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                            color = colors.inkPrimary,
-                        )
-                    }
-                }
-
                 Spacer(Modifier.height(6.dp))
 
                 SettingToggleRow(
                     label = "Reasoning",
-                    subtitle = "Coming soon",
-                    checked = reasoningEnabled,
-                    onCheckedChange = { reasoningEnabled = it },
-                    enabled = false,
+                    subtitle = "The model thinks before it answers. Better on hard tasks, costs more tokens. Models without thinking ignore it",
+                    checked = settings.reasoningEnabled,
+                    onCheckedChange = { onSettingsChange(settings.copy(reasoningEnabled = it)) },
                 )
+                if (settings.reasoningEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("Low", "Medium", "High").forEach { level ->
+                            val selected = settings.reasoningEffort.equals(level, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(KaivoShapes.chip)
+                                    .background(if (selected) colors.royalGold else colors.canvasVoid)
+                                    .border(1.dp, if (selected) colors.royalGold else colors.hairline, KaivoShapes.chip)
+                                    .clickable { onSettingsChange(settings.copy(reasoningEffort = level)) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = level,
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) Color.Black else colors.inkPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
 
-                SettingToggleRow(
-                    label = "Prompt caching",
-                    subtitle = "Coming soon",
-                    checked = false,
-                    onCheckedChange = { promptCachingEnabled = it },
-                    enabled = false,
+
+                SettingInputRow(
+                    label = "Tools at the same time",
+                    subtitle = "How many look-up tools may run together (1 to 8). Tools that change something always run one at a time.",
+                    value = toolConcurrency,
+                    onValueChange = {
+                        toolConcurrency = it
+                        it.toIntOrNull()?.let { n -> onSettingsChange(settings.copy(toolCallConcurrency = n.coerceIn(1, 8))) }
+                    },
                 )
 
                 SettingInputRow(
-                    label = "Tool call concurrency",
-                    subtitle = "Coming soon. Tool calls run one at a time",
-                    value = "1",
-                    onValueChange = { toolConcurrency = it },
-                    enabled = false,
-                )
-
-                SettingInputRow(
-                    label = "Tokens per run",
-                    subtitle = "Hard limit for one run, prompt and answer together (1,000 to 1,000,000). Applies to tests and to 24/7 runs",
+                    label = "Word budget per run (tokens)",
+                    subtitle = "A run stops when it reaches this, question and answer together (1,000 to 1,000,000).",
                     value = tokenBudget,
                     onValueChange = {
                         tokenBudget = it
@@ -1665,7 +1697,7 @@ private fun AgentSettingsTabView(
 
                 SettingInputRow(
                     label = "Max tool calls",
-                    subtitle = "Hard limit of tool calls in one run (0 to 200)",
+                    subtitle = "A run stops after this many tool uses (0 to 200).",
                     value = maxToolCalls,
                     onValueChange = {
                         maxToolCalls = it
@@ -1674,8 +1706,8 @@ private fun AgentSettingsTabView(
                 )
 
                 SettingInputRow(
-                    label = "Max iterations",
-                    subtitle = "Maximum number of agent loop iterations per run (1–200)",
+                    label = "Max thinking rounds",
+                    subtitle = "How many think-then-act rounds one run may take (1 to 200).",
                     value = maxIterations,
                     onValueChange = {
                         maxIterations = it
@@ -1897,7 +1929,7 @@ private fun AgentTestSheet(
             OutlinedTextField(
                 value = prompt,
                 onValueChange = onPromptChange,
-                placeholder = { Text("Enter a test query or scenario for this agent...", color = colors.inkSecondary) },
+                placeholder = { Text("Type a message as if you were a customer, e.g. Do you have Amul butter?", color = colors.inkSecondary) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = colors.royalGold,
                     unfocusedBorderColor = colors.hairline,
@@ -1919,7 +1951,11 @@ private fun AgentTestSheet(
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    TinkeringPill(text = "Tinkering...")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        com.kaivoflow.feature.flows.ai.ThinkingOrb()
+                        Spacer(Modifier.width(8.dp))
+                        Text("The agent is working…", style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, color = colors.royalGold)
+                    }
                 }
             } else {
                 Button(
@@ -1943,7 +1979,7 @@ private fun AgentTestSheet(
             // Output Display
             if (output != null) {
                 Text(
-                    text = "Agent Output:",
+                    text = "Answer",
                     style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.royalGold,
@@ -1977,14 +2013,19 @@ private fun AddTriggerDialog(
     data class Option(val type: String, val name: String, val desc: String, val config: Map<String, String> = emptyMap(), val real: Boolean = true)
     val triggerOptions = listOf(
         Option("schedule", "Daily schedule", "Every day at 09:00 (device time zone)", AgentTriggerConfig.dailyAt("09:00")),
-        Option("manual", "Manual", "Runs when you start it from the app. Does not run 24/7"),
-        Option("webhook", "Webhook", "Starts when an HTTP call reaches this phone"),
-        Option("phone_event", "Phone event", "Coming soon", real = false),
+        Option("manual", "Manual", "Runs only when you tap Run in the app"),
+        Option("webhook", "Webhook", "Starts when another app or website calls this phone"),
+        Option("phone_event", "SMS arrives", "Reads the message and replies or acts, one memory per sender", mapOf("event" to "sms")),
+        Option("phone_event", "Missed call", "Acts when you miss a call, e.g. sends an SMS back", mapOf("event" to "call", "callEvent" to "missed")),
+        Option("phone_event", "App notification", "Acts on a notification from an app you choose", mapOf("event" to "notification")),
+        Option("phone_event", "Phone unlocked", "Runs when you unlock the phone, e.g. a morning brief", mapOf("event" to "screen", "screenEvent" to "unlocked")),
+        Option("phone_event", "Charger connected", "Runs when you plug the phone in", mapOf("event" to "power", "powerEvent" to "connected")),
+        Option("phone_event", "NFC tag tapped", "Runs when you tap the phone on an NFC tag", mapOf("event" to "nfc")),
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Channel / Trigger", color = colors.inkPrimary) },
+        title = { Text("What should start this agent?", color = colors.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 triggerOptions.forEach { o ->
@@ -2024,14 +2065,18 @@ private fun AddToolDialog(
     val colors = KaivoTheme.colors
     val toolOptions = listOf(
         Triple("device", "Phone notification", "Shows a notification on this phone"),
-        Triple("web_search", "Web Search", "Coming soon"),
-        Triple("workflow", "Execute KaivoFlow Workflow", "Coming soon"),
-        Triple("code", "JavaScript Code Transformation", "Coming soon"),
+        Triple("knowledge", "Search my knowledge base", "Finds answers in a knowledge base your Flows filled, like today's price list"),
+        Triple("table", "Read and write a table", "Looks up or saves rows in a KaivoFlow table, like orders or stock"),
+        Triple("calendar", "Add to calendar", "Puts a reminder or meeting in your calendar"),
+        Triple("contacts", "Find a contact", "Looks up a name or number in your contacts"),
+        Triple("http", "Call a web address", "Fetches or sends data to a website or API"),
+        Triple("web_search", "Web search", "Looks up quick facts on the web"),
+        Triple("code", "Run a small script", "Does maths or reshapes data with JavaScript, inside a safe sandbox"),
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Capability / Tool", color = colors.inkPrimary) },
+        title = { Text("Give the agent a tool", color = colors.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 toolOptions.forEach { (type, name, desc) ->
@@ -2067,66 +2112,93 @@ private fun AddToolDialog(
 @Composable
 private fun AddSkillDialog(
     onDismiss: () -> Unit,
-    onAdd: (String) -> Unit,
+    onAdd: (name: String, description: String, instructions: String) -> Unit,
 ) {
     val colors = KaivoTheme.colors
-    var customSkill by remember { mutableStateOf("") }
-    val skillPresets = listOf(
-        "Headline Summarizer & Deduplicator",
-        "Fact Checker & Citation Extractor",
-        "Multi-language Translator",
-        "Executive Briefing Formatter",
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var instructions by remember { mutableStateOf("") }
+    val presets = remember { com.kaivoflow.core.ai.skills.BuiltInSkills.defaultSkills }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.royalGold,
+        unfocusedBorderColor = colors.hairline,
+        focusedTextColor = colors.inkPrimary,
+        unfocusedTextColor = colors.inkPrimary,
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Agent Skill", color = colors.inkPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Add a skill", color = colors.inkPrimary, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = customSkill,
-                    onValueChange = { customSkill = it },
-                    placeholder = { Text("Enter skill name...", color = colors.inkSecondary) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.royalGold,
-                        unfocusedBorderColor = colors.hairline,
-                        focusedTextColor = colors.inkPrimary,
-                        unfocusedTextColor = colors.inkPrimary,
-                    ),
-                    shape = KaivoShapes.chip,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text(
-                    text = "Or choose a preset skill:",
-                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                    color = colors.inkSecondary,
-                )
-
-                skillPresets.forEach { name ->
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 460.dp)) {
+                item {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Name", color = colors.inkSecondary) },
+                        singleLine = true,
+                        colors = fieldColors,
+                        shape = KaivoShapes.chip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("When should the agent use it?", color = colors.inkSecondary) },
+                        singleLine = true,
+                        colors = fieldColors,
+                        shape = KaivoShapes.chip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = instructions,
+                        onValueChange = { instructions = it },
+                        label = { Text("Instructions", color = colors.inkSecondary) },
+                        placeholder = { Text("What the agent should do once it loads this skill", color = colors.inkSecondary) },
+                        minLines = 4,
+                        maxLines = 8,
+                        colors = fieldColors,
+                        shape = KaivoShapes.chip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    Text(
+                        text = "Or start from a ready-made skill:",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                    )
+                }
+                items(presets) { preset ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(KaivoShapes.chip)
                             .background(colors.surfaceCard)
                             .border(1.dp, colors.hairline, KaivoShapes.chip)
-                            .clickable { onAdd(name) }
+                            .clickable {
+                                name = preset.name
+                                description = preset.description
+                                instructions = preset.instructions
+                            }
                             .padding(10.dp),
                     ) {
-                        Text(name, fontWeight = FontWeight.Medium, color = colors.inkPrimary, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        Column {
+                            Text(preset.name, fontWeight = FontWeight.Medium, color = colors.inkPrimary, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            Text(preset.description, color = colors.inkSecondary, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, maxLines = 2)
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    if (customSkill.isNotBlank()) {
-                        onAdd(customSkill.trim())
-                    }
-                },
-                enabled = customSkill.isNotBlank(),
+                onClick = { onAdd(name.trim(), description.trim(), instructions.trim()) },
+                enabled = name.isNotBlank() && instructions.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
                 shape = KaivoShapes.chip,
             ) {
@@ -2152,13 +2224,13 @@ private fun AddKnowledgeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Upload / Add Knowledge Document", color = colors.inkPrimary) },
+        title = { Text("Add a note", color = colors.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Document Title") },
+                    label = { Text("Title, e.g. Price list") },
                     placeholder = { Text("e.g. News Guidelines / Topics") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.royalGold,
@@ -2171,12 +2243,12 @@ private fun AddKnowledgeDialog(
                 KaivoInputField(
                     value = content,
                     onValueChange = { content = it },
-                    label = "Document Content / Markdown",
+                    label = "What the agent should know",
                     fieldId = "agent.knowledge.content",
                     scope = exprScope,
                     multiline = true,
                     minLines = 4,
-                    placeholder = "Paste document text, facts, or instructions for retrieval...",
+                    placeholder = "Paste prices, timings, FAQs or rules. Plain text is fine.",
                 )
             }
         },
@@ -2186,7 +2258,7 @@ private fun AddKnowledgeDialog(
                 enabled = title.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
             ) {
-                Text("Save Document")
+                Text("Save note")
             }
         },
         dismissButton = {
@@ -2212,10 +2284,10 @@ private fun IconPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Select Agent Icon & Color", color = colors.inkPrimary) },
+        title = { Text("Icon and colour", color = colors.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Choose Emoji:", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
+                Text("Icon", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(emojis) { emoji ->
                         Box(
@@ -2231,7 +2303,7 @@ private fun IconPickerDialog(
                     }
                 }
 
-                Text("Choose Color:", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
+                Text("Colour", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(palette) { colorHex ->
                         Box(
@@ -2312,7 +2384,7 @@ private fun DifficultyModelPicker(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = currentModel.ifBlank { "Default Agent Model" },
+                        text = currentModel.ifBlank { "Same as the agent" },
                         style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                         color = colors.inkPrimary,
                     )
@@ -2357,7 +2429,7 @@ private fun AddWorkflowDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Attach Workflow as Tool", color = colors.inkPrimary) },
+        title = { Text("Use a Flow as a tool", color = colors.inkPrimary) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -2365,13 +2437,13 @@ private fun AddWorkflowDialog(
             ) {
                 if (availableWorkflows.isEmpty()) {
                     Text(
-                        text = "No saved workflows found in workspace. Create and save a workflow first to attach it as an executable agent tool.",
+                        text = "You have no saved Flows yet. Build and save one, then the agent can run it, for example to add a row to your sales sheet.",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
                 } else {
                     Text(
-                        text = "Select a workspace workflow to invoke as a tool:",
+                        text = "Pick a Flow the agent may run:",
                         style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                         color = colors.inkSecondary,
                     )
@@ -2422,7 +2494,7 @@ private fun AddWorkflowDialog(
                     OutlinedTextField(
                         value = useWhen,
                         onValueChange = { useWhen = it },
-                        label = { Text("When should the agent call this?") },
+                        label = { Text("When should the agent use it?") },
                         placeholder = { Text("e.g. Call this workflow when order status needs updating...") },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
@@ -2447,7 +2519,7 @@ private fun AddWorkflowDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = colors.royalGold, contentColor = Color.Black),
                 shape = KaivoShapes.chip,
             ) {
-                Text("Add Workflow Tool", fontWeight = FontWeight.Bold)
+                Text("Add Flow tool", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -2476,7 +2548,7 @@ private fun AddSubAgentDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Attach Sub-Agent", color = colors.inkPrimary) },
+        title = { Text("Add a helper agent", color = colors.inkPrimary) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -2507,14 +2579,14 @@ private fun AddSubAgentDialog(
                             border = BorderStroke(1.dp, if (mode == 1) colors.royalGold else colors.hairline),
                             shape = KaivoShapes.chip,
                         ) {
-                            Text("New Specialist", color = colors.inkPrimary, fontSize = 12.sp)
+                            Text("New helper", color = colors.inkPrimary, fontSize = 12.sp)
                         }
                     }
                 }
 
                 if (mode == 0 && attachableAgents.isNotEmpty()) {
                     Text(
-                        text = "Select an existing agent to delegate sub-tasks to:",
+                        text = "Pick one of your agents to help with part of the work:",
                         style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                         color = colors.inkSecondary,
                     )
@@ -2588,7 +2660,7 @@ private fun AddSubAgentDialog(
                         OutlinedTextField(
                             value = inlineName,
                             onValueChange = { inlineName = it },
-                            label = { Text("Specialist Name") },
+                            label = { Text("Helper name") },
                             placeholder = { Text("e.g. Data Analyst") },
                             modifier = Modifier.weight(1f),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -2604,7 +2676,7 @@ private fun AddSubAgentDialog(
                 OutlinedTextField(
                     value = useWhen,
                     onValueChange = { useWhen = it },
-                    label = { Text("Instructions: When to use this sub-agent?") },
+                    label = { Text("When should the main agent ask this helper?") },
                     placeholder = { Text("e.g. Delegate deep numerical analysis and complex formula calculation here...") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,

@@ -62,9 +62,6 @@ object BinarySupport {
         return cleaned.take(120).ifBlank { fallback }
     }
 
-    fun withExtension(name: String, mimeType: String): String =
-        if (name.contains('.')) name else "$name.${extensionFor(mimeType)}"
-
     /** Builds a ref directly from a map returned by a gateway (or read from storage). */
     fun ref(map: Map<String, Any?>): BinaryDataRef? = BinaryDataRef.fromJson(map)
 

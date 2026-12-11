@@ -341,7 +341,7 @@ class PublishValidator(private val structure: FlowValidator) {
                     "side_effect_without_approval",
                     "\"${it.name}\" acts in the outside world and can be started by ${risky.first().name} without any approval.",
                     it.id,
-                    fixHint = "Add an approval Step, or narrow the Spark filters.",
+                    fixHint = "Add an \"Ask me on the phone\" Step before it, or narrow the Spark filters.",
                 )
             }
         }
@@ -448,7 +448,7 @@ class PublishValidator(private val structure: FlowValidator) {
         private val PATH = Regex("^[a-z0-9][a-z0-9._~-]*(/[a-z0-9][a-z0-9._~-]*)*$")
         private val ATTACKER_CONTROLLABLE = setOf(SparkTypes.SMS, SparkTypes.NOTIFICATION, SparkTypes.WEBHOOK, SparkTypes.SHARE)
         private val FOREGROUND_ONLY = setOf("device.clipboard_read", "device.open")
-        /** No approval Step exists yet; the id is reserved so the warning clears when one ships. */
+        /** "Ask me on the phone": a person taps to approve before the side effect runs. */
         private val APPROVAL_STEPS = setOf("logic.approval")
 
         /** Trim, drop outer slashes, lower-case; null when the result is not a safe URL path. */

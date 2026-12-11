@@ -139,10 +139,20 @@ class AgentPublishTest {
         assertEquals(listOf("spark.sms", "ai.agent", "device.notify"), flow.steps.map { it.type })
     }
 
+    @Test fun `an sms agent with memory keeps one history per sender, and new phone events compile`() {
+        val sms = compile(agent(triggers = listOf(AgentTrigger(type = "phone_event", name = "SMS", config = mapOf("event" to "sms"))), memory = true))
+        assertEquals("{{ \$json.from }}", (sms.flow!!.step("agent")!!.params["memory"] as Map<*, *>)["key"])
+        val call = compile(agent(triggers = listOf(AgentTrigger(type = "phone_event", name = "Missed call", config = mapOf("event" to "call")))))
+        val spark = call.flow!!.steps.first()
+        assertEquals("spark.call", spark.type)
+        assertEquals("missed", spark.params["event"])
+    }
+
     @Test fun `memory gets a key from the trigger rules and webhook memory needs an explicit key`() {
         val withMem = compile(agent(memory = true))
         assertEquals("agent", (withMem.flow!!.step("agent")!!.params["memory"] as Map<*, *>)["key"])
-        assertTrue("memory_volatile" in codes(withMem))
+        // Memory lives in the phone's database now, so there is no "lost on restart" warning.
+        assertTrue("memory_volatile" !in codes(withMem))
         val hook = AgentTrigger(id = "w", type = "webhook", name = "Hook")
         val noKey = compile(agent(triggers = listOf(hook), memory = true))
         assertNull(noKey.flow); assertTrue("memory_key" in codes(noKey))

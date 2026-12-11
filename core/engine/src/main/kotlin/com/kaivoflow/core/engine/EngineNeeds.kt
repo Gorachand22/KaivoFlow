@@ -28,6 +28,8 @@ object SparkTypes {
     const val WIFI = "spark.wifi"
     const val HEADSET = "spark.headset"
     const val BOOT = "spark.boot"
+    const val CALLED_BY_FLOW = "spark.subflow"
+    const val FLOW_FAILED = "spark.error"
     /** Future Sparks named in spec 3.8: broadcasts only an Engine receiver can hold. */
     const val SCREEN = "spark.screen"
     const val POWER = "spark.power"
@@ -40,7 +42,8 @@ object SparkTypes {
         // wanted for them. Bluetooth keeps its manifest path (AO-14) and only uses the Engine when it runs anyway.
         NOTIFICATION, BATTERY, WIFI -> EngineNeed.Wanted
         BLUETOOTH -> EngineNeed.Optional
-        else -> EngineNeed.None
+        com.kaivoflow.core.engine.alwayson.PhoneEventSparks.NFC -> EngineNeed.None
+        else -> if (com.kaivoflow.core.engine.alwayson.PhoneEventSparks.isPhoneEvent(type)) EngineNeed.Required else EngineNeed.None
     }
 }
 

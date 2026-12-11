@@ -86,6 +86,9 @@ class AiAssistantViewModel @Inject constructor(
     private val modelDiscovery = ModelDiscoveryService(http)
     private val flowId: String? = savedStateHandle["flowId"]
 
+    /** A request prepared by another screen (the canvas "Fix with AI"); the input box starts with it, nothing is sent alone. */
+    val initialPrompt: String? = savedStateHandle["prompt"]
+
     private val _uiState = MutableStateFlow(AiAssistantUiState())
     val uiState: StateFlow<AiAssistantUiState> = _uiState.asStateFlow()
 
@@ -173,22 +176,9 @@ class AiAssistantViewModel @Inject constructor(
     private fun observeSavedSessions() {
         viewModelScope.launch {
             aiSessionRepository.observeSessions().collect { list ->
-                _uiState.update { state ->
-                    val updated = state.copy(savedSessions = list)
-                    if (state.messages.isEmpty() && list.isNotEmpty()) {
-                        val session = if (!flowId.isNullOrBlank()) {
-                            list.firstOrNull { it.flowId == flowId }
-                        } else {
-                            list.firstOrNull()
-                        }
-                        if (session != null && session.messages.isNotEmpty()) {
-                            updated.copy(
-                                activeSessionId = session.id,
-                                messages = session.messages,
-                            )
-                        } else updated
-                    } else updated
-                }
+                // Ask AI always opens on a new chat: a new request never lands at the end of an old, unrelated one.
+                // Earlier chats stay one tap away in History.
+                _uiState.update { state -> state.copy(savedSessions = list) }
             }
         }
     }
@@ -584,19 +574,15 @@ class AiAssistantViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Attaches the Flow the screen was opened for. It never touches the messages: [observeSavedSessions] restores the latest
+     * chat, and clearing them here (this coroutine often finishes later) made Ask AI open empty after every turn.
+     */
     private fun initSession(targetFlowId: String?) {
+        if (targetFlowId.isNullOrBlank()) return
         viewModelScope.launch {
-            if (targetFlowId.isNullOrBlank()) {
-                _uiState.update { it.copy(messages = emptyList(), currentFlow = null) }
-            } else {
-                val flow = flowRepository.flow(targetFlowId)
-                _uiState.update {
-                    it.copy(
-                        currentFlow = flow,
-                        messages = emptyList(),
-                    )
-                }
-            }
+            val flow = flowRepository.flow(targetFlowId)
+            _uiState.update { it.copy(currentFlow = flow) }
         }
     }
 
@@ -635,7 +621,11 @@ class AiAssistantViewModel @Inject constructor(
             var lastSavedAt = 0L
             try {
                 saveCurrentSessionSnapshot()
-                val base = _uiState.value.currentFlow
+                val saved = _uiState.value.currentFlow
+                // A proposal the person has not applied yet is the work in progress: the next request builds on it, so
+                // "now also add X" changes that draft instead of starting again from the saved Flow.
+                val pending = _uiState.value.activeProposedFlow?.takeIf { saved == null || it.id == saved.id }
+                val base = pending ?: saved
 
                 agent.executeTurnStream(
                     prompt = fullPrompt,
@@ -660,18 +650,20 @@ class AiAssistantViewModel @Inject constructor(
                         is AgentStreamEvent.Finished -> {
                             val response = event.finalMessage.let { msg ->
                                 if (msg.flowProposal != null) {
-                                    val targetBase = base ?: flowRepository.flow(msg.flowProposal.id)
+                                    // The conflict check compares with what is saved, never with an unapplied draft.
+                                    val targetBase = saved ?: flowRepository.flow(msg.flowProposal.id)
                                     msg.copy(baseUpdatedAt = targetBase?.updatedAt)
                                 } else msg
                             }
                             latest = response
-                            val targetFlow = base ?: response.flowProposal?.let { flowRepository.flow(it.id) }
+                            val targetFlow = saved ?: response.flowProposal?.let { flowRepository.flow(it.id) }
                             _uiState.update { state ->
                                 state.copy(
                                     currentFlow = state.currentFlow ?: targetFlow,
                                     messages = state.messages.map { if (it.id == streamingAssistantId) response else it },
                                     isGenerating = false,
-                                    activeProposedFlow = response.flowProposal,
+                                    // A turn that changed nothing keeps the earlier unapplied proposal as the work in progress.
+                                    activeProposedFlow = response.flowProposal ?: state.activeProposedFlow,
                                 )
                             }
                             saveCurrentSessionSnapshot()
@@ -713,6 +705,76 @@ class AiAssistantViewModel @Inject constructor(
             } finally {
                 _uiState.update { it.copy(isGenerating = false) }
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ edit, regenerate, branch
+
+    /**
+     * Edit a prompt that was already sent: that prompt and everything after it leave the chat, and the new text is sent in
+     * its place. The model's history is built from the chat each turn, so the dropped answer is gone for the model too.
+     * Changes a dropped answer already applied to a saved Flow stay applied (Undo on that Flow still works).
+     */
+    fun editAndResend(messageId: String, newText: String) {
+        if (newText.isBlank()) return
+        afterTurnStops {
+            val index = _uiState.value.messages.indexOfFirst { it.id == messageId && it.sender == MessageSender.User }
+            if (index < 0) return@afterTurnStops
+            keepFirst(index)
+            sendMessage(newText)
+        }
+    }
+
+    /** Asks again for an answer: the answer and everything after it leave the chat, and the prompt before it is sent again. */
+    fun regenerate(assistantMessageId: String) {
+        afterTurnStops {
+            val messages = _uiState.value.messages
+            val index = messages.indexOfFirst { it.id == assistantMessageId && it.sender != MessageSender.User }
+            if (index < 0) return@afterTurnStops
+            val promptIndex = messages.subList(0, index).indexOfLast { it.sender == MessageSender.User }
+            if (promptIndex < 0) return@afterTurnStops
+            val prompt = messages[promptIndex].text
+            keepFirst(promptIndex)
+            sendMessage(prompt)
+        }
+    }
+
+    /**
+     * Starts a new chat that carries this conversation up to and including [messageId]; the original chat stays as it was in
+     * the history. The new chat keeps the same Flow attached, so the next request continues from that point.
+     */
+    fun branchFrom(messageId: String) {
+        afterTurnStops {
+            val messages = _uiState.value.messages
+            val index = messages.indexOfFirst { it.id == messageId }
+            if (index < 0) return@afterTurnStops
+            viewModelScope.launch {
+                saveCurrentSessionSnapshot()
+                val kept = messages.take(index + 1).map { it.copy(id = UUID.randomUUID().toString(), isStreaming = false) }
+                _uiState.update {
+                    it.copy(
+                        activeSessionId = UUID.randomUUID().toString(),
+                        messages = kept,
+                        activeProposedFlow = kept.lastOrNull { m -> m.flowProposal != null }?.flowProposal,
+                        lastApplied = null,
+                        viewMode = AssistantViewMode.Chat,
+                    )
+                }
+                saveCurrentSessionSnapshot()
+                postNotice("New branch started from here. The original chat is still in History.")
+            }
+        }
+    }
+
+    /** Keeps the first [count] messages; the proposal and the Undo point follow what is left. */
+    private fun keepFirst(count: Int) {
+        _uiState.update { s ->
+            val kept = s.messages.take(count)
+            s.copy(
+                messages = kept,
+                activeProposedFlow = kept.lastOrNull { it.flowProposal != null }?.flowProposal,
+                lastApplied = s.lastApplied?.takeIf { applied -> kept.any { it.id == applied.messageId } },
+            )
         }
     }
 

@@ -106,10 +106,11 @@ class AgentPublicationService(
         val flowId = AgentIds.flowId(agent.id)
         val info = agent.credentialId?.let { credentials.info(it) }
         // The live call only runs when the cheap checks already pass, so a typo does not cost a request.
-        val pre = AgentProductionCompiler.compile(agent, info)
+        val children = children(agent)
+        val pre = AgentProductionCompiler.compile(agent, info, children = children)
         if (pre.blocking.isNotEmpty()) return AgentPublishOutcome.Refused(pre.issues)
         val probe = credentials.probe(info!!, agent.model)
-        val compiled = AgentProductionCompiler.compile(agent, info, probe)
+        val compiled = AgentProductionCompiler.compile(agent, info, probe, children)
         val flow = compiled.flow ?: return AgentPublishOutcome.Refused(compiled.issues)
         val warnings = compiled.warnings.map { it.message }
         if (warnings.isNotEmpty() && !acknowledge) return AgentPublishOutcome.NeedsAcknowledgement(warnings)
@@ -152,6 +153,12 @@ class AgentPublicationService(
             list.associate { a -> a.id to displayState(a, states[a.id] ?: AgentLiveState.NotPublished) }
         }
 
+    /** The agents this one may delegate to, read fresh so a publish always carries their current instructions. */
+    private suspend fun children(agent: CustomAgent): Map<String, CustomAgent> =
+        agent.subAgents.agents.filter { it.isEnabled && it.agentId != agent.id }
+            .mapNotNull { item -> agents.agentById(item.agentId) }
+            .associateBy { it.id }
+
     suspend fun stateOf(agentId: String): AgentLiveState = AgentLiveState.from(activation.snapshot(AgentIds.flowId(agentId)))
 
     /**
@@ -162,7 +169,7 @@ class AgentPublicationService(
         if (state !is AgentLiveState.Live) return state
         val stored = flows.flow(AgentIds.flowId(agent.id)) ?: return state
         val info = agent.credentialId?.let { credentials.info(it) }
-        val now = AgentProductionCompiler.compile(agent, info).flow
+        val now = AgentProductionCompiler.compile(agent, info, children = children(agent)).flow
         return state.copy(changesNotLive = now == null || ChangeDetector.differs(now, stored))
     }
 

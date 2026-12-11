@@ -7,7 +7,7 @@ import java.util.UUID
 /**
  * The agent file format. Pure Kotlin over [ParamJson], so it is tested on the JVM and has no Android dependency.
  *
- * Versions: files without `schemaVersion` are version 1 (the Antigravity format). Version 2 adds `allowUnattended` per tool,
+ * Versions: files without `schemaVersion` are version 1 (the first format). Version 2 adds `allowUnattended` per tool,
  * the run budget fields in `settings`, and drops `isPublished`: that flag was set by a button and
  * read by nothing, so an old `true` never meant the agent ran and is not carried over. Unknown fields are ignored on read; a
  * file with a `schemaVersion` newer than this build is refused (not guessed at) so a downgrade cannot corrupt it.
@@ -35,7 +35,7 @@ object AgentJsonCodec {
             "crossSessionMemoryEnabled" to a.crossSessionMemoryEnabled,
             "createdAt" to a.createdAt,
             "updatedAt" to a.updatedAt,
-            "skills" to a.skills.map { mapOf("id" to it.id, "name" to it.name, "description" to it.description, "isEnabled" to it.isEnabled) },
+            "skills" to a.skills.map { mapOf("id" to it.id, "name" to it.name, "description" to it.description, "isEnabled" to it.isEnabled, "instructions" to it.instructions) },
             "triggers" to a.triggers.map {
                 mapOf("id" to it.id, "type" to it.type, "name" to it.name, "description" to it.description, "isEnabled" to it.isEnabled, "config" to it.config)
             },
@@ -67,6 +67,7 @@ object AgentJsonCodec {
             "settings" to mapOf(
                 "maxIterations" to a.settings.maxIterations,
                 "reasoningEffort" to a.settings.reasoningEffort,
+                "reasoningEnabled" to a.settings.reasoningEnabled,
                 "memoryDepth" to a.settings.memoryDepth,
                 "toolCallConcurrency" to a.settings.toolCallConcurrency,
                 "timeoutSeconds" to a.settings.timeoutSeconds,
@@ -110,7 +111,7 @@ object AgentJsonCodec {
             model = str(root, "model", "gpt-4o"),
             credentialId = str(root, "credentialId", "").takeIf { it.isNotBlank() },
             instructions = str(root, "instructions", ""),
-            skills = rows("skills").map { AgentSkill(idOf(it), str(it, "name", "Skill"), str(it, "description", ""), bool(it, "isEnabled", true)) },
+            skills = rows("skills").map { AgentSkill(idOf(it), str(it, "name", "Skill"), str(it, "description", ""), bool(it, "isEnabled", true), str(it, "instructions", "")) },
             triggers = rows("triggers").map { t ->
                 val cfg = (t["config"] as? Map<*, *>).orEmpty().entries.associate { (k, v) -> k.toString() to (v?.toString() ?: "") }
                 AgentTrigger(idOf(t), str(t, "type", "manual"), str(t, "name", "Trigger"), str(t, "description", ""), cfg, bool(t, "isEnabled", true))
@@ -150,6 +151,7 @@ object AgentJsonCodec {
             settings = AgentSettings(
                 maxIterations = int(settings, "maxIterations", d.maxIterations),
                 reasoningEffort = str(settings, "reasoningEffort", d.reasoningEffort),
+                reasoningEnabled = bool(settings, "reasoningEnabled", d.reasoningEnabled),
                 memoryDepth = int(settings, "memoryDepth", d.memoryDepth),
                 toolCallConcurrency = int(settings, "toolCallConcurrency", d.toolCallConcurrency),
                 timeoutSeconds = int(settings, "timeoutSeconds", d.timeoutSeconds),

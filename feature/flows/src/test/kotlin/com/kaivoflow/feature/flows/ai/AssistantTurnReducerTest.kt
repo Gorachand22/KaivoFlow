@@ -266,5 +266,34 @@ class AssistantTurnReducerTest {
         assertTrue(live().thought!!.currentActivity!!.contains("finished in 1450ms"))
     }
 
+    @Test fun `parallel workers of one kind keep their own timelines of tools and thoughts`() {
+        feed(
+            AgentEvent.StepStarted(1),
+            AgentEvent.SubAgentStarted("left", "architecture_designer", "Build the left branch"),
+            AgentEvent.SubAgentStarted("right", "architecture_designer", "Build the right branch"),
+            AgentEvent.SubAgentProgress("right", "architecture_designer", "Running add_step...", com.kaivoflow.core.ai.SubAgentPhase.ToolStarted, "add_step"),
+            AgentEvent.SubAgentProgress("left", "architecture_designer", "Thinking", com.kaivoflow.core.ai.SubAgentPhase.Thought, text = "Start with the IF step"),
+            AgentEvent.SubAgentProgress("right", "architecture_designer", "add_step finished (12ms)", com.kaivoflow.core.ai.SubAgentPhase.ToolOk, "add_step", 12L),
+        )
+        val steps = live().thought!!.steps
+        val left = steps.first { it.subTaskName == "left" }
+        val right = steps.first { it.subTaskName == "right" }
+        assertEquals(listOf(SubAgentLogEntry.Kind.Thought), left.subLog.map { it.kind })
+        assertEquals("Start with the IF step", left.subLog.single().label)
+        val tool = right.subLog.single()
+        assertEquals("add_step", tool.label)
+        assertFalse(tool.running)
+        assertTrue(tool.ok)
+        assertEquals(12L, tool.durationMs)
+
+        feed(AgentEvent.SubAgentProgress("left", "architecture_designer", "Running check_flow...", com.kaivoflow.core.ai.SubAgentPhase.ToolStarted, "check_flow"))
+        feed(AgentEvent.SubAgentCompleted("left", "architecture_designer", "failed", 900, error = "stopped"))
+        val done = live().thought!!.steps.first { it.subTaskName == "left" }
+        assertFalse(done.running)
+        // A worker that ended leaves no line spinning.
+        assertTrue(done.subLog.none { it.running })
+        assertTrue(live().thought!!.steps.first { it.subTaskName == "right" }.running)
+    }
+
     private fun result() = com.kaivoflow.core.ai.AgentResult(AgentOutcome.Completed, "", null, Usage(), 1, 0, emptyList(), null, null)
 }

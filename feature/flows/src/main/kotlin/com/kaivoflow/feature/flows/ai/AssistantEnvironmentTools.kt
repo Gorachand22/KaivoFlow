@@ -5,6 +5,9 @@ import com.kaivoflow.core.ai.Redactor
 import com.kaivoflow.core.ai.ToolOutcome
 import com.kaivoflow.core.ai.ToolRisk
 import com.kaivoflow.core.ai.flowedit.AssistantCatalog
+import com.kaivoflow.core.ai.flowedit.DraftTestBench
+import com.kaivoflow.core.ai.flowedit.StepTestResult
+import com.kaivoflow.core.ai.flowedit.StepTester
 import com.kaivoflow.core.ai.flowedit.FlowDraft
 import com.kaivoflow.core.ai.flowedit.FlowSummary
 import com.kaivoflow.core.ai.skills.SkillRegistry
@@ -47,7 +50,19 @@ class AssistantEnvironmentTools(
     private val catalog: AssistantCatalog? = null,
     private val skillRegistry: SkillRegistry = SkillRegistry(),
     private val redactor: Redactor = Redactor(),
+    /** The sandbox the test tools run in. Built from [flowEngine] when not given. */
+    bench: DraftTestBench? = null,
 ) {
+    private val bench: DraftTestBench = bench ?: DraftTestBench(
+        draft,
+        flowEngine?.let { engine ->
+            StepTester { flow, stepId, input, upstream ->
+                val (run, ports) = engine.testStepWithPorts(flow, stepId, input, upstream)
+                StepTestResult(run.status != StepRunStatus.Failed, run.error, ports, run.durationMs)
+            }
+        },
+        redactor,
+    )
     private fun obj(props: Map<String, Any?>, required: List<String> = emptyList()) =
         mapOf("type" to "object", "properties" to props, "required" to required, "additionalProperties" to false)
     private val str = mapOf("type" to "string")
@@ -58,9 +73,12 @@ class AssistantEnvironmentTools(
         override val description: String,
         override val parameters: Map<String, Any?>,
         override val risk: ToolRisk,
+        private val callRisk: ((Map<String, Any?>) -> ToolRisk)? = null,
+        override val timeoutMs: Long? = null,
         private val handler: suspend (Map<String, Any?>) -> ToolOutcome,
     ) : AgentTool {
         override suspend fun execute(arguments: Map<String, Any?>): ToolOutcome = handler(arguments)
+        override fun riskFor(arguments: Map<String, Any?>): ToolRisk = callRisk?.invoke(arguments) ?: risk
     }
 
     val all: List<AgentTool> = listOf(
@@ -373,123 +391,66 @@ class AssistantEnvironmentTools(
         }
     }
 
+    private val realRunParam = mapOf(
+        "type" to "boolean",
+        "description" to "Only when the person wants it: really run Steps that act on the world (send, post, write). The person is asked first. Default false: such Steps are simulated.",
+    )
+
+    private val mockParam = mapOf(
+        "type" to "object",
+        "description" to "Pin what some Steps return in this test, like pin data: {\"Get Location\": {\"location\": {\"latitude\": 20.29, \"longitude\": 85.82}}}. " +
+            "Keys are Step names or ids, values are the output item. Use it to test every branch.",
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun mocksOf(args: Map<String, Any?>): Map<String, Map<String, Any?>> =
+        (args["mockOutputs"] as? Map<String, Any?>).orEmpty().mapNotNull { (k, v) -> (v as? Map<String, Any?>)?.let { k to it } }.toMap()
+
     private fun testStep() = ToolImpl(
         name = "test_step",
-        description = "Dry-run execution of a single Step in the current draft with mock or custom input data to verify expressions, test API connections, and inspect real output schema without writing to production history. If the step performs destructive actions (e.g. delete row/file), it runs in safe sandbox mode with simulated results so production data is never affected.",
+        description = "Tests one Step of the draft in the sandbox. Without inputData it is fed exactly what its parent Steps really produce " +
+            "(they are run first, the Trigger gives a sample event, branches are followed), so you see the real input, the real output and " +
+            "the field names to use in the next Step. Steps that would send, post, write or delete are simulated unless realRun is true. " +
+            "Pass inputData only to try a specific case. To test a branch, pin an earlier Step's output with mockOutputs.",
         parameters = obj(
             mapOf(
                 "step" to str,
-                "inputData" to mapOf("type" to "object", "description" to "Optional mock or demo input data object, e.g. {\"query\": \"news\", \"id\": 123}"),
+                "inputData" to mapOf("type" to "object", "description" to "Optional input item to test a specific case, e.g. {\"level\": 12}"),
+                "mockOutputs" to mockParam,
+                "realRun" to realRunParam,
             ),
             listOf("step"),
         ),
         risk = ToolRisk.Read,
+        callRisk = { a -> bench.riskFor(a["step"]?.toString(), a["realRun"] == true) },
+        timeoutMs = 90_000,
     ) { args ->
-        val stepIdentifier = args["step"]?.toString().orEmpty().trim()
-        val step = draft.find(stepIdentifier) ?: return@ToolImpl ToolOutcome("Step '$stepIdentifier' not found in the current draft.", isError = true)
-
-        val action = step.params["action"]?.toString()
-        val isDestructive = step.type.startsWith("file.delete") ||
-            step.type.startsWith("device.wipe") ||
-            (step.type == "logic.table" && action == "delete")
-
-        if (isDestructive) {
-            val key = step.params["key"]?.toString() ?: "demo_key"
-            val table = step.params["table"]?.toString() ?: "memory"
-            val field = step.params["outputField"]?.toString() ?: "row"
-            val simulatedOutput = mapOf(
-                field to mapOf("key" to key, "deleted" to true),
-                "_sandbox" to true,
-                "_status" to "simulated",
-            )
-            val outText = buildString {
-                appendLine("Sandbox dry-run test result for Step \"${step.name}\" (${step.type}):")
-                appendLine("Status: Succeeded (Simulated in Sandbox)")
-                appendLine("Safety: Destructive operation intercepted; real records remain untouched.")
-                appendLine("Output items preview:")
-                appendLine("  [0] $simulatedOutput")
-            }
-            return@ToolImpl ToolOutcome(redactor.redact(outText))
-        }
-
-        if (flowEngine == null) return@ToolImpl ToolOutcome("Step testing engine is not available.", isError = true)
-
         @Suppress("UNCHECKED_CAST")
-        val inputMap = (args["inputData"] as? Map<String, Any?>).orEmpty()
-        val inputItems = if (inputMap.isNotEmpty()) {
-            listOf(FlowData(json = inputMap))
-        } else {
-            // If no mock input was passed, try to generate realistic sample from immediate parent trigger
-            val incoming = draft.flow.incoming(step.id)
-            val parentTrigger = incoming.firstNotNullOfOrNull { conn ->
-                draft.flow.step(conn.fromStepId)?.takeIf { it.isTrigger }
-            }
-            if (parentTrigger != null) {
-                listOf(FlowData(json = com.kaivoflow.core.engine.SparkSamples.payload(parentTrigger, System.currentTimeMillis(), "", "test")))
-            } else {
-                emptyList()
-            }
-        }
-
-        try {
-            val result = flowEngine.testStep(draft.flow, step.id, inputItems)
-            val outText = buildString {
-                appendLine("Dry-run test result for Step \"${step.name}\" (${step.type}):")
-                appendLine("Status: ${result.status}")
-                appendLine("Duration: ${result.durationMs ?: 0}ms")
-                appendLine("Items in: ${result.itemsIn}, Items out: ${result.itemsOut}")
-                if (result.error != null) {
-                    appendLine("Error: ${result.error}")
-                }
-                if (result.output.isNotEmpty()) {
-                    appendLine("Output items preview:")
-                    result.output.take(3).forEachIndexed { idx, item ->
-                        val preview = item.json.entries.take(6).joinToString(", ") { (k, v) -> "$k=$v" }
-                        appendLine("  [$idx] {$preview}")
-                    }
-                }
-            }
-            ToolOutcome(redactor.redact(outText), isError = result.status == StepRunStatus.Failed)
-        } catch (e: Exception) {
-            ToolOutcome("Step dry-run test failed with exception: ${e.message}", isError = true)
-        }
+        val input = (args["inputData"] as? Map<String, Any?>)?.takeIf { it.isNotEmpty() }
+        val r = bench.testStep(args["step"]?.toString().orEmpty().trim(), input, args["realRun"] == true, mocksOf(args))
+        ToolOutcome(redactor.redact(r.text), isError = !r.ok)
     }
 
     private fun testFlow() = ToolImpl(
         name = "test_flow",
-        description = "Pre-flight test run: dry-runs the entire draft workflow with test input data to verify that all connections, data mappings, and expressions work end-to-end before asking the user to apply.",
-        parameters = obj(mapOf("inputData" to mapOf("type" to "object", "description" to "Optional test input data object to feed into the trigger"))),
+        description = "Tests the whole draft in the sandbox, Step by Step from the Trigger in run order, following branches, and reports what every Step " +
+            "received and returned plus the data at the end. Nothing is saved as a run. Steps that would send, post, write or delete are simulated " +
+            "unless realRun is true (then the person is asked first); Steps that read private phone data return a sample. Use it before you call a Flow finished, " +
+            "and run it once per branch with mockOutputs (e.g. the location at home, then elsewhere) so every path is tested.",
+        parameters = obj(mapOf(
+            "inputData" to mapOf("type" to "object", "description" to "Optional event to start with instead of the Trigger's sample event"),
+            "mockOutputs" to mockParam,
+            "realRun" to realRunParam,
+        )),
         risk = ToolRisk.Read,
+        callRisk = { a -> bench.riskFor(null, a["realRun"] == true) },
+        timeoutMs = 180_000,
     ) { args ->
-        if (flowEngine == null) return@ToolImpl ToolOutcome("Workflow execution engine is not available.", isError = true)
         if (draft.flow.steps.isEmpty()) return@ToolImpl ToolOutcome("Draft workflow has no steps to test.", isError = true)
-
         @Suppress("UNCHECKED_CAST")
-        val inputMap = (args["inputData"] as? Map<String, Any?>).orEmpty()
-        val itemsList = if (inputMap.isNotEmpty()) persistentListOf(FlowData(json = inputMap)) else persistentListOf()
-        val trigger = RunTrigger(kind = "manual", items = itemsList)
-
-        try {
-            val record = flowEngine.run(
-                flow = draft.flow,
-                trigger = trigger,
-                mode = ExecutionMode.Manual,
-            )
-            val outText = buildString {
-                appendLine("Pre-flight Workflow Test Result:")
-                appendLine("Overall Status: ${record.status}")
-                appendLine("Duration: ${record.durationMs}ms")
-                if (record.error != null) appendLine("Execution Error: ${record.error}")
-                appendLine("Step executions (${record.stepRuns.size}):")
-                record.stepRuns.forEach { s ->
-                    val err = if (s.error != null) " -> ERROR: ${s.error}" else ""
-                    appendLine("  - Step \"${s.stepName}\" (${s.stepId}): ${s.status} (in: ${s.itemsIn}, out: ${s.itemsOut})$err")
-                }
-            }
-            ToolOutcome(redactor.redact(outText), isError = record.status == RunStatus.Failed)
-        } catch (e: Exception) {
-            ToolOutcome("Pre-flight workflow test failed with exception: ${e.message}", isError = true)
-        }
+        val input = (args["inputData"] as? Map<String, Any?>)?.takeIf { it.isNotEmpty() }
+        val r = bench.testFlow(input, args["realRun"] == true, mocksOf(args))
+        ToolOutcome(redactor.redact(r.text), isError = !r.ok)
     }
 
     private fun runSubflow() = ToolImpl(
@@ -542,88 +503,16 @@ class AssistantEnvironmentTools(
 
     private fun getExpressionDataMapping() = ToolImpl(
         name = "get_expression_data_mapping",
-        description = "Inspects upstream data output and available double-brace expressions (e.g. {{ \$json.field }}, {{ \$step('Step Name').json.prop }}) for a specific step or all steps in the draft. Use this to construct 100% accurate expressions without guessing field names.",
-        parameters = obj(mapOf("step" to str)),
+        description = "Shows the data that will arrive at a Step: every parent's real output (computed in the sandbox), with each field and the exact " +
+            "expression to use it, e.g. {{ \$json.level }} or {{ \$step(\"Battery\").first.level }}. Use it before writing settings that read earlier data.",
+        parameters = obj(mapOf("step" to str), listOf("step")),
         risk = ToolRisk.Read,
+        timeoutMs = 90_000,
     ) { args ->
-        val stepNameOrId = args["step"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
-        val targetStep = stepNameOrId?.let { draft.find(it) }
-
-        val stepsToInspect = if (targetStep != null) listOf(targetStep) else draft.flow.steps
-        if (stepsToInspect.isEmpty()) {
-            return@ToolImpl ToolOutcome("The draft workflow has no steps yet.")
-        }
-
-        // Check if there is run history or test data for output samples
-        val latestRun = runRepository?.observeForFlow(draft.flow.id, 1)?.firstOrNull()?.firstOrNull()
-
-        val mappingText = buildString {
-            appendLine("<expression_data_mapping>")
-            stepsToInspect.forEach { step ->
-                val upstreamStreams = draft.flow.streams.filter { it.toStepId == step.id }
-                val upstreamSteps = upstreamStreams.mapNotNull { stream -> draft.flow.step(stream.fromStepId) }
-
-                appendLine("  <step name=\"${step.name}\" id=\"${step.id}\" type=\"${step.type}\">")
-                if (upstreamSteps.isEmpty()) {
-                    appendLine("    No upstream inputs (this is an entry/trigger step).")
-                } else {
-                    appendLine("    Upstream sources:")
-                    upstreamSteps.forEach { up ->
-                        val spec = catalog?.spec(up.type)
-                        val stepRun = latestRun?.stepRuns?.find { it.stepId == up.id }
-                        val sampleData = stepRun?.output?.firstOrNull()?.json
-
-                        appendLine("    - Upstream Step: \"${up.name}\" (${up.type})")
-                        appendLine("      Available Expressions:")
-                        appendLine("        - {{ \$json.PROPERTY }} (from immediate upstream data)")
-                        appendLine("        - {{ \$step(\"${up.name}\").json.PROPERTY }} (explicit named reference)")
-                        appendLine("        - {{ \$step(\"${up.name}\").json }} (full JSON object)")
-
-                        if (sampleData != null && sampleData.isNotEmpty()) {
-                            appendLine("      Observed Output Fields (from recent run):")
-                            sampleData.forEach { (k, v) ->
-                                val typeDesc = v?.let { it::class.java.simpleName } ?: "unknown"
-                                appendLine("        * $k: $typeDesc (e.g. \"$v\")")
-                            }
-                        } else if (spec != null) {
-                            appendLine("      Standard Output Schema for ${up.type}:")
-                            when {
-                                up.type.startsWith("spark.battery") -> {
-                                    appendLine("        * level: Int (0-100)")
-                                    appendLine("        * isCharging: Boolean")
-                                    appendLine("        * temperature: Float")
-                                }
-                                up.type.startsWith("spark.network") -> {
-                                    appendLine("        * isConnected: Boolean")
-                                    appendLine("        * type: String (WIFI / CELLULAR)")
-                                }
-                                up.type.startsWith("http.") -> {
-                                    appendLine("        * status: Int")
-                                    appendLine("        * body: Object / String")
-                                    appendLine("        * headers: Object")
-                                }
-                                up.type.startsWith("spark.sms") -> {
-                                    appendLine("        * sender: String")
-                                    appendLine("        * message: String")
-                                    appendLine("        * timestamp: Long")
-                                }
-                                else -> {
-                                    appendLine("        * payload: Object")
-                                }
-                            }
-                        }
-                    }
-                }
-                appendLine("    Global Variables:")
-                appendLine("      - {{ \$now }} (Current ISO 8601 timestamp)")
-                appendLine("      - {{ \$flow.id }} (Current flow id)")
-                appendLine("      - {{ \$flow.name }} (Current flow name)")
-                appendLine("      - {{ \$vars.KEY }} (Flow custom variables)")
-                appendLine("  </step>")
-            }
-            appendLine("</expression_data_mapping>")
-        }
-        ToolOutcome(redactor.redact(mappingText.trim()))
+        val ref = args["step"]?.toString()?.trim().orEmpty()
+        if (ref.isEmpty()) return@ToolImpl ToolOutcome("Pass the step (id or name) whose input you want to see.", isError = true)
+        val r = bench.dataFor(ref)
+        ToolOutcome(redactor.redact(r.text) + "\nAlso available everywhere: {{ \$now }}, {{ \$vars.KEY }} (workspace variables).", isError = !r.ok)
     }
 
     private fun listCategories() = ToolImpl(

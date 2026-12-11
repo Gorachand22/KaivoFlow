@@ -2,6 +2,9 @@ package com.kaivoflow.core.ai
 
 enum class NoticeKind { Retry, Fallback, Continue, Truncated, Budget }
 
+/** What one [AgentEvent.SubAgentProgress] reports. */
+enum class SubAgentPhase { Activity, ToolStarted, ToolOk, ToolFailed, Thought }
+
 /**
  * What an agent run reports while it works, in the order it happens. A listener (the chat screen, a log) shows real
  * progress from these and nothing else; every run that is not cancelled ends with [Done], preceded by [Error] when
@@ -56,11 +59,19 @@ sealed interface AgentEvent {
         val startedAtMs: Long = System.currentTimeMillis(),
     ) : AgentEvent
 
-    /** Live progress update from an active specialist subagent. */
+    /**
+     * Live progress from an active specialist subagent. [phase] says what happened, so the screen can show the worker's own
+     * timeline (its tool calls and short thoughts) without any of it entering the coordinator's context.
+     */
     data class SubAgentProgress(
         val taskName: String,
         val subAgentId: String,
         val activity: String,
+        val phase: SubAgentPhase = SubAgentPhase.Activity,
+        val toolName: String? = null,
+        val durationMs: Long? = null,
+        /** For [SubAgentPhase.Thought]: what the worker thought in one step, cut short. */
+        val text: String? = null,
     ) : AgentEvent
 
     /** A delegated specialist subagent has finished execution. */

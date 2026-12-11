@@ -59,20 +59,7 @@ class SubAgentRegistry(
                     append(catalog.stepIndexCompact())
                 }
             },
-            allowedToolNames = setOf(
-                "search_nodes",
-                "get_node_schema",
-                "list_categories",
-                "get_flow_overview",
-                "check_flow",
-                "add_step",
-                "connect_steps",
-                "disconnect_steps",
-                "remove_step",
-                "rename_step",
-                "rename_flow",
-                "validate_expression",
-            ),
+            allowedToolNames = null, // every specialist works with the coordinator's full toolset
         )
 
         private fun codeGenerator() = SubAgentSpec(
@@ -87,18 +74,12 @@ class SubAgentRegistry(
                     appendLine("Guidelines:")
                     appendLine("1. For 'code.javascript' nodes: Write ES2020 JavaScript that processes the input items and returns the transformed object or array.")
                     appendLine("2. Handle null, undefined, and empty arrays gracefully.")
-                    appendLine("3. For step parameter expressions: Use valid KaivoFlow expression syntax like {{ \$json.field }}, {{ \$step(\"Name\").json.data }}, {{ \$now }}, or {{ \$vars.KEY }}.")
+                    appendLine("3. For step parameter expressions: Use valid KaivoFlow expression syntax like {{ \$json.field }}, {{ \$step(\"Name\").first.data }}, {{ \$now }}, or {{ \$vars.KEY }}.")
                     appendLine("4. Verify expressions with validate_expression before updating parameters.")
                     appendLine("5. Update step parameters directly using update_step_params.")
                 }
             },
-            allowedToolNames = setOf(
-                "get_node_schema",
-                "update_step_params",
-                "validate_expression",
-                "get_flow_overview",
-                "test_step",
-            ),
+            allowedToolNames = null, // every specialist works with the coordinator's full toolset
         )
 
         private fun flowDebugger() = SubAgentSpec(
@@ -121,19 +102,7 @@ class SubAgentRegistry(
                     append(catalog.stepIndexCompact())
                 }
             },
-            allowedToolNames = setOf(
-                "get_execution_logs",
-                "list_executions",
-                "get_execution",
-                "diagnose_failed_run",
-                "test_step",
-                "test_flow",
-                "get_flow_overview",
-                "check_flow",
-                "get_node_schema",
-                "update_step_params",
-                "validate_expression",
-            ),
+            allowedToolNames = null, // every specialist works with the coordinator's full toolset
         )
 
         private fun inlineSubAgent() = SubAgentSpec(

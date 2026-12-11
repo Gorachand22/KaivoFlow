@@ -81,7 +81,8 @@ object EventTriggerMatcher {
                 wanted == "any" || wanted == event
             }
             TriggerSpecs.BOOT -> payload["reason"] is String || payload["boot"] == true
-            else -> false // Unknown events never start a Flow by accident.
+            // Phone events (charger, screen, calls, apps, NFC...) carry their own fail-closed matching.
+            else -> com.kaivoflow.core.engine.alwayson.PhoneEventSparks.matches(step, kind, payload)
         }
     }
 

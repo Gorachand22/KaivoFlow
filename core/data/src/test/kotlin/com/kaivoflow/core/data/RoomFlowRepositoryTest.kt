@@ -30,6 +30,30 @@ class RoomFlowRepositoryTest {
         override suspend fun updateGroup(id: String, groupId: String?) {
             map[id]?.let { map[id] = it.copy(groupId = groupId) }
         }
+        val cascaded = mutableListOf<String>()
+        override suspend fun deleteRunsOf(id: String) { cascaded += "runs" }
+        override suspend fun deleteStepDataOf(id: String) { cascaded += "step_executions" }
+        override suspend fun deletePinsOf(id: String) { cascaded += "step_pins" }
+        override suspend fun deleteVersionsOf(id: String) { cascaded += "flow_versions" }
+        override suspend fun deleteLifecycleLogOf(id: String) { cascaded += "flow_lifecycle_log" }
+        override suspend fun deleteRegistrationsOf(id: String) { cascaded += "trigger_registration" }
+        override suspend fun deleteInboxOf(id: String) { cascaded += "spark_inbox" }
+        override suspend fun deleteSchedulesOf(id: String) { cascaded += "schedule_state" }
+        override suspend fun deleteExpectedRunsOf(id: String) { cascaded += "expected_run" }
+        override suspend fun deleteExpectedDailyOf(id: String) { cascaded += "expected_run_daily" }
+    }
+
+    @Test
+    fun `deleting a flow also deletes every row it owns`() = runBlocking {
+        val repo = RoomFlowRepository(fakeDao, storageDir = tempFolder.root)
+        repo.save(Flow(id = "gone", name = "Gone"))
+        repo.delete("gone")
+        assertTrue(fakeDao.map["gone"] == null)
+        assertEquals(
+            setOf("runs", "step_executions", "step_pins", "flow_versions", "flow_lifecycle_log", "trigger_registration",
+                "spark_inbox", "schedule_state", "expected_run", "expected_run_daily"),
+            fakeDao.cascaded.toSet(),
+        )
     }
 
     @Test

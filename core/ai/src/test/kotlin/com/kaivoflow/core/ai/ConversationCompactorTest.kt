@@ -32,12 +32,10 @@ class ConversationCompactorTest {
         // Result should have 1 context summary message + 6 recent messages = 7 messages
         assertEquals(7, result.size)
         val summary = result.first().text
-        assertTrue(summary.contains("## Previous Conversation Summary"))
-        assertTrue(summary.contains("**Summary:**"))
-        assertTrue(summary.contains("**Key Decisions:**"))
-        assertTrue(summary.contains("**Current State:**"))
-        assertTrue(summary.contains("**Next Steps:**"))
-        assertTrue(summary.contains("User request 1"))
+        assertTrue(summary.startsWith(ConversationCompactor.HEADER))
+        // every older request survives, not just the first line of the first one
+        (1..7).forEach { assertTrue("request $it kept", summary.contains("Person asked: User request $it: build step $it")) }
+        assertTrue(summary.contains("Assistant: Assistant response 7"))
         assertEquals("User request 8: build step 8", result[1].text)
         assertEquals("Assistant response 10: built step 10", result.last().text)
     }
@@ -69,10 +67,19 @@ class ConversationCompactorTest {
         val result = ConversationCompactor.compact(allMessages, keepRecent = 6)
 
         val summary = result.first().text
-        assertTrue(summary.contains("## Previous Conversation Summary"))
+        assertTrue(summary.startsWith(ConversationCompactor.HEADER))
         assertTrue(summary.contains("Initial requirement for Slack integration"))
         assertTrue(summary.contains("New question"))
         assertEquals(7, result.size)
+    }
+
+    @Test
+    fun `requests are kept before answers when space runs out`() {
+        val messages = (1..30).flatMap { i -> listOf(ChatMessage.user("Request $i " + "r".repeat(100)), ChatMessage.assistant("Answer $i " + "a".repeat(250))) }
+        val summary = ConversationCompactor.compact(messages, keepRecent = 4, maxSummaryChars = 4_000).first().text
+        assertTrue(summary.length <= 4_000)
+        assertTrue(summary.contains("Person asked: Request 1 ") && summary.contains("Person asked: Request 28 "))
+        assertTrue(summary.contains("older assistant replies left out"))
     }
 
     @Test
@@ -90,7 +97,7 @@ class ConversationCompactorTest {
 
         val loaded = memory.load("assistant")
         assertTrue(loaded.isNotEmpty())
-        assertTrue(loaded.first().text.contains("## Previous Conversation Summary"))
+        assertTrue(loaded.first().text.startsWith(ConversationCompactor.HEADER))
         assertEquals(5, loaded.size) // 1 summary + 4 recent
     }
 }

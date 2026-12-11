@@ -18,10 +18,10 @@ internal object LogicParams {
             key = "conditions",
             label = "Conditions",
             type = ParamType.KeyValue,
-            hint = "left = expression or field, operator, right = value",
+            // The assistant reads this hint as the setting's contract; an unknown operator silently means "equals".
+            hint = "A list of {\"left\": \"{{ ${'$'}json.level }}\", \"operator\": \"less\", \"right\": 20}. Operators: equals, notEquals, contains, " +
+                "notContains, startsWith, endsWith, greater, greaterOrEqual, less, lessOrEqual, between (uses right and right2), matches, " +
+                "isEmpty, isNotEmpty, isTrue, isFalse, exists, notExists, in, notIn.",
         ),
     )
 }
-
-/** Shared by both branch Step specs. */
-internal fun ParamSpecList(vararg specs: ParamSpec) = persistentListOf(*specs)

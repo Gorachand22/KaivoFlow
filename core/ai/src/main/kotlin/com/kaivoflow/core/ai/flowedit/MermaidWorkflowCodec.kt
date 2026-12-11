@@ -107,43 +107,49 @@ object MermaidWorkflowCodec {
                     line != "end"
             }
 
-        val nodeRegex = Regex("""^([a-zA-Z0-9_-]+)\s*(\[|\{|\()\"?([^"\]\)\}]*)\"?(\]|\}|\))""")
-        val edgeRegex = Regex("""^([a-zA-Z0-9_-]+)\s*(?:--\s*\"?([^"-]*)\"?\s*-->|-->|-\.\s*\"?([^"-]*)\"?\s*\.->|-\.->)\s*([a-zA-Z0-9_-]+)""")
+        // Models write nodes inline on edge lines (A["x"] --> B["y"]), chain several edges on one line, and label edges as
+        // -- "true" --> or -->|true|. Every node reference on a line is read, defined or not, so no Step is ever dropped.
+        val arrowRegex = Regex("""\s*(?:--\s*"?([^"|>]+?)"?\s*-->|-->\s*\|([^|]*)\||-->|-\.\s*"?([^".]+?)"?\s*\.->|-\.->|==>|---)\s*""")
+        val nodeRegex = Regex("""^([A-Za-z0-9_-]+)\s*(?:(\[\[|\[\(|\[|\{\{|\{|\(\(|\()\s*"?(.*?)"?\s*(?:\]\]|\)\]|\]|\}\}|\}|\)\)|\)))?\s*$""")
 
         val nodes = LinkedHashMap<String, ParsedMermaidNode>()
         val edges = mutableListOf<ParsedMermaidEdge>()
 
-        lines.forEach { line ->
-            val edgeMatch = edgeRegex.find(line)
-            if (edgeMatch != null) {
-                val from = edgeMatch.groupValues[1]
-                val solidLabel = edgeMatch.groupValues[2].trim()
-                val dottedLabel = edgeMatch.groupValues[3].trim()
-                val to = edgeMatch.groupValues[4]
-                val label = solidLabel.ifBlank { dottedLabel.ifBlank { null } }
-                val isDotted = line.contains("-.")
-                edges.add(ParsedMermaidEdge(from, to, label, isDotted))
-                return@forEach
+        fun node(part: String): String? {
+            val m = nodeRegex.find(part.trim().removeSuffix(";")) ?: return null
+            val id = m.groupValues[1]
+            val shapeOpen = m.groupValues[2]
+            val rawLabel = m.groupValues[3].trim()
+            if (shapeOpen.isEmpty()) {
+                if (id !in nodes) nodes[id] = ParsedMermaidNode(id, id, "", isTrigger = false, isBranching = false, shape = "rect")
+                return id
             }
+            val shape = if (shapeOpen.startsWith("{")) "diamond" else "rect"
+            // "Name (spark.battery)": the part in brackets is the Step type only when it looks like one.
+            val inParens = Regex("""\(([a-z_]+\.[a-z_.]+)\)\s*$""").find(rawLabel)?.groupValues?.get(1).orEmpty()
+            val withoutType = if (inParens.isEmpty()) rawLabel else rawLabel.substringBeforeLast('(').trim()
+            // The card draws its own icon; a leading emoji in the label would show twice.
+            val title = withoutType.trimStart { !it.isLetterOrDigit() }.trim()
+            val isTrigger = rawLabel.contains("⚡") || inParens.startsWith("spark.")
+            val isBranching = shape == "diamond" || rawLabel.contains("❓") || rawLabel.contains("🚦") || inParens == "flow.if" || inParens == "flow.switch"
+            nodes[id] = ParsedMermaidNode(id, title.ifBlank { id }, inParens, isTrigger, isBranching, shape)
+            return id
+        }
 
-            val nodeMatch = nodeRegex.find(line)
-            if (nodeMatch != null) {
-                val id = nodeMatch.groupValues[1]
-                val shapeOpen = nodeMatch.groupValues[2]
-                val rawLabel = nodeMatch.groupValues[3].trim()
-                val shape = if (shapeOpen == "{") "diamond" else "rect"
-                val typeFromLabel = rawLabel.substringAfterLast('(').substringBeforeLast(')').trim()
-                val title = rawLabel.substringBeforeLast('(').trim()
-                val isTrigger = rawLabel.contains("⚡") || typeFromLabel.startsWith("spark.")
-                val isBranching = shape == "diamond" || rawLabel.contains("❓")
-                nodes[id] = ParsedMermaidNode(
-                    id = id,
-                    label = title.ifBlank { id },
-                    type = typeFromLabel,
-                    isTrigger = isTrigger,
-                    isBranching = isBranching,
-                    shape = shape,
-                )
+        lines.forEach { line ->
+            val arrows = arrowRegex.findAll(line).toList()
+            if (arrows.isEmpty()) { node(line); return@forEach }
+            var start = 0
+            var prev: String? = null
+            arrows.forEachIndexed { i, arrow ->
+                val left = line.substring(start, arrow.range.first)
+                val fromId = if (i == 0) node(left) else prev
+                val end = arrows.getOrNull(i + 1)?.range?.first ?: line.length
+                val toId = node(line.substring(arrow.range.last + 1, end))
+                val label = (1..3).map { arrow.groupValues[it].trim() }.firstOrNull { it.isNotEmpty() }
+                if (fromId != null && toId != null) edges += ParsedMermaidEdge(fromId, toId, label, isDotted = arrow.value.contains("-."))
+                prev = toId
+                start = arrow.range.last + 1
             }
         }
 

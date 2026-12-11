@@ -115,30 +115,21 @@ class SubAgentDelegationTest {
     }
 
     @Test
-    fun filterChildToolsRestrictsSpecialistAllowedTools() {
-        val runner = SubAgentRunner(
-            model = ScriptedModel(say("ok")),
-            catalog = catalog,
-        )
+    fun everySpecialistGetsTheCoordinatorsFullToolsetExceptDelegationAndQuestions() {
+        val runner = SubAgentRunner(model = ScriptedModel(say("ok")), catalog = catalog)
         val registry = SubAgentRegistry.defaultRegistry()
-        val codeGenSpec = registry.find("code_generator")!!
-
         val tools = listOf(
-            FakeTool("get_node_schema"),
-            FakeTool("update_step_params"),
-            FakeTool("validate_expression"),
-            FakeTool("add_step"), // Not in code_generator's allowed list
-            FakeTool("delegate_subagent"), // Blocked
+            FakeTool("get_node_schema"), FakeTool("update_step_params"), FakeTool("add_step"), FakeTool("remove_step"),
+            FakeTool("check_flow"), FakeTool("test_step"), FakeTool("load_skill"),
+            FakeTool("delegate_subagent"), // blocked: no delegating in circles
+            FakeTool("submit_questions"), // blocked: only the coordinator talks to the person
         )
-
-        val childTools = runner.filterChildTools(codeGenSpec, tools)
-        val toolNames = childTools.map { it.name }
-
-        assertTrue(toolNames.contains("get_node_schema"))
-        assertTrue(toolNames.contains("update_step_params"))
-        assertTrue(toolNames.contains("validate_expression"))
-        assertFalse(toolNames.contains("add_step"))
-        assertFalse(toolNames.contains("delegate_subagent"))
+        registry.all().forEach { spec ->
+            val names = runner.filterChildTools(spec, tools).map { it.name }
+            assertTrue("${spec.id} must have the same tools as the coordinator", names.containsAll(listOf("get_node_schema", "update_step_params", "add_step", "remove_step", "check_flow", "test_step", "load_skill")))
+            assertFalse(names.contains("delegate_subagent"))
+            assertFalse(names.contains("submit_questions"))
+        }
     }
 
     @Test
@@ -272,6 +263,9 @@ class SubAgentDelegationTest {
             { _ ->
                 say("I have updated the workflow with a notification step as requested.")
             },
+            // The draft has no Trigger, so the shape check sends the coordinator back twice before the turn ends.
+            { _ -> say("I have updated the workflow with a notification step as requested.") },
+            { _ -> say("I have updated the workflow with a notification step as requested.") },
         )
 
         val model = ScriptedModel(script)
@@ -291,6 +285,8 @@ class SubAgentDelegationTest {
         assertEquals(1, flow.steps.size)
         assertEquals("device.notify", flow.steps[0].type)
         assertTrue(result.text.contains("notification step"))
+        // an unfinished draft is never presented as done
+        assertTrue(result.text.contains("not finished") && result.text.contains("no Trigger"))
         assertTrue(result.edits.isNotEmpty())
     }
 }

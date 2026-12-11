@@ -46,8 +46,11 @@ data class AgentKnowledgeItem(
 data class AgentSkill(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
+    /** One line that tells the agent when this skill applies. It is listed to the model on every run. */
     val description: String = "",
     val isEnabled: Boolean = true,
+    /** What the agent reads when it loads the skill. A skill without instructions is not offered. */
+    val instructions: String = "",
 )
 
 /**
@@ -56,7 +59,10 @@ data class AgentSkill(
 data class AgentSettings(
     val maxIterations: Int = 10,
     val reasoningEffort: String = "Medium", // "Low", "Medium", "High"
+    /** Reasoning costs extra tokens, so it is off until the author turns it on. [reasoningEffort] only counts when this is true. */
+    val reasoningEnabled: Boolean = false,
     val memoryDepth: Int = 10,
+    /** How many read-only tool calls of one step may run at the same time (1 to 8). Tools that act on the world never overlap. */
     val toolCallConcurrency: Int = 1,
     val timeoutSeconds: Int = 60,
     val description: String = "",

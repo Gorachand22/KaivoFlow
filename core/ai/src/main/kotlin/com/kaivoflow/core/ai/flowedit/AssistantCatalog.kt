@@ -224,7 +224,9 @@ class AssistantCatalog(private val registry: NodeRegistry, private val aliases: 
                     val req = if (p.required) " (required)" else ""
                     val def = if (p.default != null) " (default: ${p.default})" else ""
                     val opts = if (p.options.isNotEmpty()) " [Options: ${p.options.joinToString(", ") { it.value }}]" else ""
-                    appendLine("  - ${p.key}: ${p.type}$req$def$opts. ${p.hint.ifEmpty { p.label }}")
+                    // A setting that only exists in one mode must say so, or two "Message" settings look interchangeable.
+                    val only = if (p.showWhen.isEmpty()) "" else " (only used when ${p.showWhen.entries.joinToString(" and ") { (k, v) -> "$k is ${v.joinToString(" or ")}" }})"
+                    appendLine("  - ${p.key}: ${p.type}$req$def$opts$only. ${p.hint.ifEmpty { p.label }}")
                 }
             }
         }.trim()

@@ -72,7 +72,6 @@ sealed interface RunEvent {
 
     data class StepFailed(override val runId: String, val stepId: String, val message: String, val willRetry: Boolean) : RunEvent
     data class StepSkipped(override val runId: String, val stepId: String, val reason: String) : RunEvent
-    data class StreamFlowing(override val runId: String, val streamId: String) : RunEvent
     data class RunFinished(
         override val runId: String,
         val status: RunStatus,

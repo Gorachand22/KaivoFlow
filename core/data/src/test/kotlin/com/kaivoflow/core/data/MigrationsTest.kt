@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MigrationsTest {
-    private val current = 7
+    private val current = 9
 
     @Test fun migrationsFormAContiguousChainFromOneToCurrent() {
         val sorted = ALL_MIGRATIONS.sortedBy { it.startVersion }
@@ -46,7 +46,19 @@ class MigrationsTest {
     @Test fun sixToSevenIsRegisteredAndIsTheLastStep() {
         assertEquals(6, MIGRATION_6_7.startVersion)
         assertEquals(7, MIGRATION_6_7.endVersion)
-        assertEquals(MIGRATION_6_7, ALL_MIGRATIONS.last())
+        assertTrue(MIGRATION_6_7 in ALL_MIGRATIONS)
+    }
+
+    @Test fun sevenToEightIndexesRunsAndIsTheLastStep() {
+        assertEquals(7, MIGRATION_7_8.startVersion)
+        assertEquals(8, MIGRATION_7_8.endVersion)
+        assertTrue(MIGRATION_7_8 in ALL_MIGRATIONS)
+    }
+
+    @Test fun eightToNineAddsKnowledgeAndIsTheLastStep() {
+        assertEquals(8, MIGRATION_8_9.startVersion)
+        assertEquals(9, MIGRATION_8_9.endVersion)
+        assertEquals(MIGRATION_8_9, ALL_MIGRATIONS.last())
     }
 
     @Test fun schemaSixEntityDefaultsMatchTheMigrationSql() {

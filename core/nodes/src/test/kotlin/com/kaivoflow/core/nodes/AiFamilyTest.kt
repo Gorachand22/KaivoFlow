@@ -311,16 +311,17 @@ class AiFamilyTest {
         }
         assertEquals(NodeRole.AiModel, specs["ai.chat_model"]!!.role); assertEquals(NodeRole.AiParser, specs["ai.parser.structured"]!!.role)
         assertEquals(NodeRole.Main, specs["ai.agent"]!!.role)
-        listOf("ai.chat", "ai.extract", "ai.classify").forEach { assertEquals(Lifecycle.Legacy, specs[it]!!.lifecycle) }
+        // Replaced by Basic LLM, Information Extractor and Text Classifier: hidden from the picker, still runnable.
+        listOf("ai.chat", "ai.extract", "ai.classify").forEach { assertEquals(Lifecycle.Hidden, specs[it]!!.lifecycle) }
         assertEquals(true, all.first { it.spec.id == "ai.agent" }.requiresNetwork)
         assertEquals(true, all.first { it.spec.id == "ai.basic_chain" }.requiresNetwork)
     }
 
     @Test fun `no AI Step takes a raw key and keys are the only Secret params`() {
-        all.filter { it.spec.id.startsWith("ai.") && it.spec.lifecycle != Lifecycle.Legacy }.forEach { e ->
+        all.filter { it.spec.id.startsWith("ai.") && it.spec.lifecycle != Lifecycle.Legacy && it.spec.lifecycle != Lifecycle.Hidden }.forEach { e ->
             e.spec.params.forEach { p ->
                 assertFalse("${e.spec.id}.${p.key} looks like a raw key", p.key.lowercase() in setOf("apikey", "api_key", "token", "key"))
-                if (p.type == ParamType.Secret) assertEquals("credential", p.key)
+                if (p.type == ParamType.Secret) assertTrue("${e.spec.id}.${p.key} is a secret that is not a vault credential", p.key in setOf("credential", "embedCredential"))
                 if (p.key in setOf("baseUrl", "chatModel", "tools", "memory", "outputParser", "model")) assertFalse("${e.spec.id}.${p.key} must not take expressions", p.supportsExpression)
             }
         }
@@ -329,13 +330,19 @@ class AiFamilyTest {
     @Test fun `every catalog step gets a tool risk, no offerable step is an unreviewed read and the read list names real ids`() {
         val ids = all.map { it.spec.id }.toSet()
         val expectedRead = setOf("data.compare", "data.date", "data.filter", "data.html", "data.ical", "data.limit", "data.markdown",
-            "data.set", "data.sort", "data.split_out", "data.xml", "security.crypto", "device.battery_status", "device.network_status")
+            "data.set", "data.sort", "data.split_out", "data.xml", "security.crypto", "device.battery_status", "device.network_status", "device.info", "device.sensor", "data.aggregate", "data.summarize", "data.rename_keys",
+            "ai.guardrails", "ai.text_split")
         assertEquals("risk table names an id that is not in the catalog", emptySet<String>(), expectedRead - ids)
         all.map { it.spec }.filter { StepTools.isOfferable(it) }.forEach { s ->
             val risk = StepTools.riskOf(s.id)
             if (s.id in expectedRead) assertEquals(s.id, ToolRisk.Read, risk) else assertTrue("${s.id} must not be auto-approved: $risk", risk != ToolRisk.Read)
         }
-        all.map { it.spec }.filter { it.id.startsWith("ai.") || it.id.startsWith("flow.") || it.isTrigger }.forEach { assertFalse(it.id, StepTools.isOfferable(it)) }
+        // flow.subflow is the one flow step an agent may call (run another Flow as a tool); it is never auto-approved.
+        // Three local AI steps (no model call) are tools too, so an agent can never start another agent.
+        val localAi = setOf("ai.knowledge", "ai.guardrails", "ai.text_split")
+        all.map { it.spec }.filter { (it.id.startsWith("ai.") || it.id.startsWith("flow.") || it.isTrigger) && it.id != "flow.subflow" && it.id !in localAi }
+            .forEach { assertFalse(it.id, StepTools.isOfferable(it)) }
+        assertEquals(ToolRisk.ExternalEffect, StepTools.riskOf("flow.subflow"))
     }
 
     @Test fun `tool schemas for every offerable step are valid and never expose a secret`() {

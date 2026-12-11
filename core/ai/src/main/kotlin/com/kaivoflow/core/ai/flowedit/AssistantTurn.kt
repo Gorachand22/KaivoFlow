@@ -14,6 +14,7 @@ import com.kaivoflow.core.ai.ConversationCompactor
 import com.kaivoflow.core.ai.InMemoryStore
 import com.kaivoflow.core.ai.NoticeKind
 import com.kaivoflow.core.ai.Redactor
+import com.kaivoflow.core.ai.RunBudget
 import com.kaivoflow.core.ai.ToolRegistry
 import com.kaivoflow.core.ai.ToolTrace
 import com.kaivoflow.core.ai.Usage
@@ -79,12 +80,14 @@ class AssistantTurn(
 
         val baseTools = (FlowEditTools(draft, catalog, redactor, paramCheck).all + extraTools + skillRegistry.createTools() + questionsTool).distinctBy { it.name }
 
+        val turnBudget = RunBudget(maxTokens = limits.maxTotalTokens * 2)
         val subAgentRunner = SubAgentRunner(
             model = model,
             catalog = catalog,
             redactor = redactor,
             parentLimits = limits,
             temperature = temperature,
+            budget = turnBudget,
         )
         val delegateTool = DelegateSubAgentTool(
             registry = subAgentRegistry,
@@ -109,73 +112,66 @@ class AssistantTurn(
             memory = memory,
             redactor = redactor,
             temperature = temperature,
+            // Workers delegated in the same turn run side by side; plain reads may overlap too. Edits never do.
+            toolConcurrency = 3,
+            // One token pool for every round of this turn, so continuing can never multiply the cost without bound.
+            budget = turnBudget,
         )
 
         val directivesSection = if (userDirectives.isNotEmpty()) {
             "\n\nUSER DIRECTIVES & PREFERENCES:\n" + userDirectives.joinToString("\n") { "- $it" }
         } else ""
 
-        val instructions = AssistantPrompt.instructions(catalog) + directivesSection
+        val instructions = AssistantPrompt.instructions(catalog, skillRegistry.all()) + directivesSection
 
-        var result = loop.run(instructions, prompt, AssistantPrompt.flowContext(base, redactor, latestRun), key, onEvent)
+        var result = loop.run(instructions, prompt, AssistantPrompt.flowContext(base, redactor, latestRun), key, onEvent = onEvent)
         var totalUsage = result.usage
         val totalTrace = ArrayList<ToolTrace>(result.trace)
+        fun problems() = openProblems(draft, base)
+        fun snap() = ContinuationPolicy.snapshot(draft, problems().size)
 
-        // Auto-Continuation Loop (Never Stop Mid-Way):
-        // If the agent reached iteration limit or tool call limit, but draft has active changes or steps,
-        // automatically trigger the next continuation batch without losing progress or crashing.
-        var continuations = 0
-        val maxContinuations = 2
-        while ((result.outcome == AgentOutcome.IterationLimit || result.outcome == AgentOutcome.ToolCallLimit) &&
-            draft.changed && continuations < maxContinuations
-        ) {
-            continuations++
-            onEvent?.invoke(
-                AgentEvent.Notice(
-                    NoticeKind.Continue,
-                    "Auto-continuing workflow construction: batch ${continuations + 1}..."
-                )
-            )
-            // Compact existing memory before continuation to keep context window tight
-            val currentMem = store.read(key)
-            if (currentMem.isNotEmpty()) {
-                store.write(key, ConversationCompactor.compact(currentMem, keepRecent = 6))
-            }
-
-            val unconnected = draft.flow.steps.filter { step ->
-                !step.isTrigger && draft.flow.streams.none { it.toStepId == step.id }
-            }
-            val continuationPrompt = buildString {
-                appendLine("Auto-Continuation: You reached the step batch limit while building.")
-                appendLine("Current workflow draft progress:")
-                appendLine("- Steps created (${draft.flow.steps.size}): ${draft.flow.steps.joinToString { "${it.name} (${it.type})" }}")
-                appendLine("- Connections (${draft.flow.streams.size}): ${draft.flow.streams.size} active links.")
-                if (unconnected.isNotEmpty()) {
-                    appendLine("- Note: The following steps are not connected yet: ${unconnected.joinToString { it.name }}")
+        // Continuation: the same conversation goes on, with every earlier tool call and result still in it, for as long as each
+        // round moves the draft forward. A round that changes nothing ends it (see ContinuationPolicy).
+        var rounds = 0
+        var roundStart = ContinuationPolicy.Snapshot(0, problems().size)
+        while (pendingQuestions == null) {
+            val now = snap()
+            if (!ContinuationPolicy.shouldContinue(result, roundStart, now, rounds)) {
+                if (ContinuationPolicy.ranOutOfSteps(result) && rounds < ContinuationPolicy.MAX_ROUNDS) {
+                    onEvent?.invoke(AgentEvent.Notice(NoticeKind.Continue, "Stopped: the last round made no progress on the draft."))
                 }
-                appendLine("Please continue building the remaining required steps, parameters, and connections to complete the requested workflow. When finished, run check_flow and provide the final Mermaid summary.")
+                break
             }
-            result = loop.run(instructions, continuationPrompt, AssistantPrompt.flowContext(draft.flow, redactor, latestRun), key, onEvent)
+            rounds++
+            roundStart = now
+            onEvent?.invoke(AgentEvent.Notice(NoticeKind.Continue, "Continuing the build (round ${rounds + 1})..."))
+            result = loop.run(
+                instructions,
+                "You reached the step limit of one round. Continue the same task from where you are. The draft as it is now is attached. " +
+                    "Finish the remaining Steps, settings and connections, make check_flow list no problems, then give the final summary.",
+                DraftReport.of(draft.flow), key, resume = result.transcript, onEvent = onEvent,
+            )
             totalUsage += result.usage
             totalTrace.addAll(result.trace)
         }
 
-        // Self-Healing Validation Loop:
-        // If the draft was modified but has schema/validation errors, give the LLM structured feedback to self-heal
-        if (draft.changed) {
+        // Self-check: open problems go back to the same conversation as long as each round reduces them.
+        if (draft.changed && pendingQuestions == null) {
             draft.autoFixConnections(catalog)
-            var errors = FlowProposalValidator.validate(draft.flow, base, catalog)
+            var errors = problems()
             var attempts = 0
-            while (errors.isNotEmpty() && attempts < 2) {
+            while (errors.isNotEmpty() && attempts < MAX_REPAIR_ROUNDS) {
                 attempts++
-                val feedback = "Self-Correction Required: The proposed workflow draft has validation errors:\n" +
-                    errors.joinToString("\n") { "- $it" } +
-                    "\nPlease use your edit tools (update_step_params, connect_steps, add_step) to resolve these errors."
-                result = loop.run(instructions, feedback, AssistantPrompt.flowContext(draft.flow, redactor, latestRun), key, onEvent)
+                onEvent?.invoke(AgentEvent.Notice(NoticeKind.Continue, "Checking the draft: ${errors.size} problem(s) left, asking the model to fix them."))
+                val feedback = "The draft is not finished. These problems are still open:\n" + errors.joinToString("\n") { "- $it" } +
+                    "\nFix every one with your edit tools (remove_step for duplicates, connect_steps for orphans, update_step_params for settings), run check_flow, then summarise."
+                result = loop.run(instructions, feedback, DraftReport.of(draft.flow), key, resume = result.transcript, onEvent = onEvent)
                 totalUsage += result.usage
                 totalTrace.addAll(result.trace)
                 draft.autoFixConnections(catalog)
-                errors = FlowProposalValidator.validate(draft.flow, base, catalog)
+                val next = problems()
+                if (next.size >= errors.size) { errors = next; break } // no progress: stop asking
+                errors = next
             }
         }
 
@@ -199,11 +195,14 @@ class AssistantTurn(
             return AssistantResult("", null, draft.edits, totalTrace, totalUsage, result.error?.message ?: "The assistant could not answer.")
         }
         val baseShown = FlowProposalParser.visibleText(result.text).ifBlank { if (draft.changed) "Here is the proposed change." else "" }
-        val shown = if (draft.changed && !baseShown.contains("```mermaid") && draft.flow.steps.isNotEmpty()) {
+        val withDiagram = if (draft.changed && !baseShown.contains("```mermaid") && draft.flow.steps.isNotEmpty()) {
             "$baseShown\n\n${MermaidWorkflowCodec.toMermaid(draft.flow, catalog)}"
         } else {
             baseShown
         }
+        // Never present an unfinished draft as done: whatever the shape check still finds is said plainly under the answer.
+        val open = if (draft.changed) FlowStructure.check(draft.flow) else emptyList()
+        val shown = if (open.isEmpty()) withDiagram else withDiagram + "\n\n⚠ This draft is not finished:\n" + open.joinToString("\n") { "- ${it.message}" }
         val proposal: ProposalCheck? = when {
             draft.changed -> {
                 draft.autoFixConnections(catalog)
@@ -225,8 +224,11 @@ class AssistantTurn(
         )
     }
 
-    private fun draftWarnings(flow: Flow): List<String> = buildList {
-        if (flow.steps.none { it.isTrigger }) add("The Flow has no Trigger, so it can only be started by hand.")
-        flow.steps.filter { !it.isTrigger && flow.streams.none { s -> s.toStepId == it.id } && flow.steps.size > 1 }.forEach { add("\"${it.name}\" has no input connection.") }
-    }
+    private companion object { const val MAX_REPAIR_ROUNDS = 4 }
+
+    private fun draftWarnings(flow: Flow): List<String> = FlowStructure.check(flow).map { it.message }
+
+    /** What still stops the draft from being a finished Flow: the app's hard errors and the shape problems. Both go back to the model. */
+    private fun openProblems(draft: FlowDraft, base: Flow?): List<String> =
+        FlowProposalValidator.validate(draft.flow, base, catalog) + FlowStructure.check(draft.flow).map { it.message }
 }

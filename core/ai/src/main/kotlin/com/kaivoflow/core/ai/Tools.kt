@@ -31,6 +31,28 @@ interface AgentTool {
 
     /** Short human text for the approval sheet, for example the recipient or host. */
     fun describeTarget(arguments: Map<String, Any?>): String = ""
+
+    /** Own time limit of one call; null uses the run's per-tool limit. A sub-agent needs minutes, a lookup seconds. */
+    val timeoutMs: Long? get() = null
+
+    /**
+     * True when this call may overlap with other calls the model asked for in the same turn (see [AgentLoop]'s
+     * `toolConcurrency`). Only tools that change nothing qualify; anything that needs an approval card never does.
+     */
+    val parallelSafe: Boolean get() = risk == ToolRisk.Read
+
+    /**
+     * True when the call is mostly waiting for another agent (a delegated sub-agent). The caller's working clock stops meanwhile,
+     * because the other agent has its own limits; otherwise the caller would run out of time while someone else does the work.
+     */
+    val pausesRunClock: Boolean get() = false
+
+    /**
+     * The risk of this particular call. Most tools are always the same; a test tool that normally simulates side effects is
+     * riskier when the model asks for a real run. The approval policy decides on this value, so a person is asked exactly when
+     * this call can act on the world.
+     */
+    fun riskFor(arguments: Map<String, Any?>): ToolRisk = risk
 }
 
 /**
@@ -62,8 +84,14 @@ object StepTools {
     private val READ = setOf(
         "data.compare", "data.date", "data.filter", "data.html", "data.ical", "data.limit", "data.markdown",
         "data.set", "data.sort", "data.split_out", "data.xml", "security.crypto",
-        "device.battery_status", "device.network_status",
+        "device.battery_status", "device.network_status", "device.info", "device.sensor", "data.aggregate", "data.summarize", "data.rename_keys",
     )
+
+    /**
+     * AI Steps an agent may use as tools. None of them calls a model, so no agent can start another agent this way:
+     * searching an on-phone knowledge base, checking text with guardrails and cutting text are all local.
+     */
+    private val AI_TOOLS = setOf("ai.knowledge", "ai.guardrails", "ai.text_split")
 
     /** Fetch-style Steps: Read only when the author locked the address, otherwise the model could send data anywhere. */
     private val FETCH = setOf("net.http", "net.rss")
@@ -74,12 +102,19 @@ object StepTools {
         !spec.isTrigger &&
             spec.role == NodeRole.Main &&
             spec.lifecycle != Lifecycle.Hidden && spec.lifecycle != Lifecycle.Removed &&
-            !spec.id.startsWith("ai.") &&
+            (!spec.id.startsWith("ai.") || spec.id in AI_TOOLS) &&
             (!spec.id.startsWith("flow.") || spec.id == "flow.subflow") &&
             !spec.id.startsWith("spark.")
 
     fun riskOf(stepType: String, fixed: Map<String, Any?> = emptyMap()): ToolRisk = when {
         stepType in READ -> ToolRisk.Read
+        stepType == "ai.guardrails" || stepType == "ai.text_split" -> ToolRisk.Read
+        // Searching or listing reads the phone's own knowledge; adding or removing changes what every agent will find.
+        stepType == "ai.knowledge" -> when (fixed["operation"]?.toString()?.lowercase()) {
+            "search", "list" -> ToolRisk.Read
+            "delete", "clear" -> ToolRisk.Destructive
+            else -> ToolRisk.WritePersist
+        }
         stepType == "flow.subflow" -> ToolRisk.ExternalEffect
         stepType in FETCH -> {
             val urlLocked = fixed["url"]?.toString()?.isNotBlank() == true && !fixed["url"].toString().contains("{{")
@@ -90,6 +125,22 @@ object StepTools {
         // Everything else, including unknown ids, is treated as able to leave the device.
         else -> ToolRisk.ExternalEffect
     }
+
+    /**
+     * Steps that only compute: branching, transforming, scripting in the sandbox, asking a model. A test may run them for
+     * real at any time. Everything else (sending, posting, writing, waiting, running another Flow or an agent with tools)
+     * is simulated in a test unless the person approves a real run.
+     */
+    private val TEST_SAFE = setOf(
+        "flow.if", "flow.switch", "flow.merge", "flow.noop", "flow.loop", "flow.stop", "flow.on_error", "code.javascript",
+        "transform.aggregate", "transform.stats", "transform.csv", "security.totp",
+        "ai.basic_chain", "ai.chat", "ai.classify", "ai.extract", "ai.parser.structured",
+        "ai.summarize", "ai.sentiment", "ai.guardrails", "ai.text_split", "ai.knowledge_answer", "ai.embeddings",
+        "ai.text_classifier", "ai.info_extractor", "ai.evaluate", "ai.vision", "ai.transcribe",
+    )
+
+    fun isSafeToTest(stepType: String, fixed: Map<String, Any?> = emptyMap()): Boolean =
+        stepType in TEST_SAFE || stepType.startsWith("data.") || riskOf(stepType, fixed) == ToolRisk.Read
 
     /** JSON Schema for the model-controlled params: secrets, locked params and advanced params are left out. */
     fun schema(spec: NodeSpec, locked: Set<String> = emptySet()): Map<String, Any?> {

@@ -532,4 +532,31 @@ class NodeExecutorTest {
         assertEquals("wolfoviak", itemOut["reversed"])
         assertEquals(9, (itemOut["len"] as Number).toInt())
     }
+
+    @Test
+    fun `code node accepts n8n style input helpers and json envelopes`() = runBlocking {
+        val node = CodeNode()
+        val script = """
+            return ${'$'}input.all().map(i => ({ json: { name: i.json.name, first: ${'$'}input.first().name } }));
+        """.trimIndent()
+        val out = node.execute(
+            ctx(
+                stepOf("code.javascript", params = mapOf("mode" to "all", "code" to script)),
+                listOf(item("name" to "A"), item("name" to "B")),
+            )
+        ).port(0)
+        assertEquals(listOf(mapOf("name" to "A", "first" to "A"), mapOf("name" to "B", "first" to "A")), out.map { it.json })
+    }
+
+    @Test
+    fun `code node spread never leaks the json alias`() = runBlocking {
+        val out = CodeNode().execute(
+            ctx(
+                stepOf("code.javascript", params = mapOf("mode" to "each", "code" to "return { ...${'$'}json, ok: ${'$'}json.json.n === 1 };")),
+                listOf(item("n" to 1)),
+            )
+        ).port(0).single().json
+        assertEquals(setOf("n", "ok"), out.keys)
+        assertEquals(true, out["ok"])
+    }
 }

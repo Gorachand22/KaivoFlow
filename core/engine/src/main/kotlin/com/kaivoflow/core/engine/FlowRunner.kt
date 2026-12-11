@@ -134,11 +134,23 @@ class FlowRunner(
         input: List<FlowData>,
         upstream: Map<String, Map<Int, List<FlowData>>> = emptyMap(),
         onEvent: (RunEvent) -> Unit = {},
-    ): StepRun {
+    ): StepRun = testStepWithPorts(flow, stepId, input, upstream, onEvent).first
+
+    /**
+     * Like [testStep], and also returns the items of every output port, not only the first. A branching Step (if, switch)
+     * puts its items on different ports; a caller that walks a Flow step by step needs them to follow the right branch.
+     */
+    suspend fun testStepWithPorts(
+        flow: Flow,
+        stepId: String,
+        input: List<FlowData>,
+        upstream: Map<String, Map<Int, List<FlowData>>> = emptyMap(),
+        onEvent: (RunEvent) -> Unit = {},
+    ): Pair<StepRun, Map<Int, List<FlowData>>> {
         val step = flow.step(stepId) ?: throw KaivoException("Step not found: $stepId")
         if (step.disabled) {
             val now = clock()
-            return StepRun(step.id, step.name, StepRunStatus.Skipped, now, now, error = "This Step is switched off. Turn it on to test it.")
+            return StepRun(step.id, step.name, StepRunStatus.Skipped, now, now, error = "This Step is switched off. Turn it on to test it.") to emptyMap()
         }
         val pinnedInput = if (input.isEmpty() && !step.isTrigger) pinnedParentItems(flow, stepId) else emptyList()
         val sample = if (input.isEmpty() && pinnedInput.isEmpty() && step.isTrigger) {
@@ -167,7 +179,7 @@ class FlowRunner(
                 result.record.durationMs ?: 0,
             )
         )
-        return result.record
+        return result.record to execution.stepOutputs[stepId].orEmpty()
     }
 
     /** Items of the pinned parents of [stepId] (for Test Step without explicit input); empty when none are pinned. */
@@ -275,16 +287,21 @@ class FlowRunner(
             val enabledTriggers = flow.triggers.filterNot { it.disabled }
             val requested = trigger.startAtStepId
             val kind = trigger.kind.lowercase()
+            // Runs started by another Flow or by an MCP client start at "When called by another Flow" when the Flow has one.
+            val calledFrom = kind == "subflow" || kind == "mcp"
             val expectedType = when (kind) {
-                // Manual testing and Sub-Flow composition may use whichever Spark is enabled.
-                "manual", "test", "subflow" -> null
+                // A failed Flow starts its error Flow at "When a Flow fails".
+                "error" -> "spark.error"
+                // Manual testing, Sub-Flow composition and MCP calls may use whichever Spark is enabled.
+                "manual", "test", "subflow", "mcp" -> null
                 "schedule", "scheduled" -> "spark.schedule"
                 else -> if (kind.startsWith("spark.")) kind else "spark.$kind"
             }
             val selected = if (requested != null) {
                 enabledTriggers.firstOrNull { it.id == requested && (expectedType == null || it.type == expectedType) }
             } else if (expectedType == null) {
-                enabledTriggers.firstOrNull { it.type == "spark.manual" } ?: enabledTriggers.firstOrNull()
+                (if (calledFrom) enabledTriggers.firstOrNull { it.type == "spark.subflow" } else null)
+                    ?: enabledTriggers.firstOrNull { it.type == "spark.manual" } ?: enabledTriggers.firstOrNull()
             } else {
                 enabledTriggers.firstOrNull { it.type == expectedType }
             }

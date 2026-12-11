@@ -4,6 +4,8 @@ import com.kaivoflow.core.engine.Resolved
 import com.kaivoflow.core.engine.UniversalResolver
 import com.kaivoflow.core.model.ExprFieldCodec
 import com.kaivoflow.core.model.ParamValue
+import com.kaivoflow.core.ai.knowledge.KnowledgeDoc
+import com.kaivoflow.core.ai.knowledge.KnowledgeLimits
 
 /**
  * Builds the text an agent sends to the model, resolving expressions in the agent's own
@@ -39,13 +41,22 @@ object AgentPrompt {
     fun buildSystem(agent: CustomAgent, resolver: UniversalResolver, scope: Map<String, Any?>): Built {
         val (p, err) = parts(agent, resolver, scope)
         if (p == null) return Built.Failed(err.orEmpty())
+        // Large knowledge is searched with a tool instead (see [knowledge]); only small notes are pasted in.
+        val inline = KnowledgeLimits.fitsInline(p.knowledge.map { KnowledgeDoc(it.first, it.second) })
         return Built.Ok(buildString {
             append(p.instructions)
-            if (p.knowledge.isNotEmpty()) {
+            if (inline && p.knowledge.isNotEmpty()) {
                 append("\n\nKnowledge you may use:\n")
                 p.knowledge.forEach { (title, content) -> append("- $title: $content\n") }
             }
         }.trim())
+    }
+
+    /** The knowledge, resolved, when it is too large to paste into the instructions; null when it fits inline (or fails). */
+    fun searchableKnowledge(agent: CustomAgent, resolver: UniversalResolver, scope: Map<String, Any?>): List<KnowledgeDoc>? {
+        val (p, _) = parts(agent, resolver, scope)
+        val docs = p?.knowledge?.map { KnowledgeDoc(it.first, it.second) } ?: return null
+        return if (docs.isEmpty() || KnowledgeLimits.fitsInline(docs)) null else docs
     }
 
     fun build(agent: CustomAgent, userPrompt: String, resolver: UniversalResolver, scope: Map<String, Any?>): Built {

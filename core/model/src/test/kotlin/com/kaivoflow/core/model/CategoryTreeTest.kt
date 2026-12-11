@@ -43,7 +43,7 @@ class CategoryTreeTest {
         assertFalse(CategoryTree.exists("device"))
         assertFalse(CategoryTree.exists("device/nope"))
         assertFalse(CategoryTree.exists("misc/other"))
-        assertEquals("Device > Sensors", CategoryTree.breadcrumb("device/sensors"))
+        assertEquals("Device > Battery, sensors and info", CategoryTree.breadcrumb("device/sensors"))
         assertEquals(CategoryTree.leaves().size, CategoryTree.leaves().distinct().size)
         CategoryTree.leaves().forEach { assertTrue(CategoryTree.exists(it)) }
     }

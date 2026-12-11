@@ -26,6 +26,7 @@ import com.kaivoflow.core.network.KtorHttpGateway
 import com.kaivoflow.core.nodes.NodeCatalog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.kaivoflow.core.engine.RunRetention
+import com.kaivoflow.core.engine.reliability.ErrorFlowPlan
 import com.kaivoflow.core.engine.stepdata.ChannelStepExecutionRecorder
 import com.kaivoflow.core.engine.stepdata.PinStore
 import com.kaivoflow.core.engine.stepdata.StepDataPolicy
@@ -38,6 +39,7 @@ import com.kaivoflow.core.model.LogLevel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -73,6 +75,8 @@ class FlowEngine @Inject constructor(
     private val pinStore: PinStore,
     /** Answers the agent's "may I do this?" questions; a screen that shows the card attaches to it. Denies when none is attached. */
     private val approvals: com.kaivoflow.core.ai.ApprovalRelay,
+    /** Where AI Steps keep chat memory and knowledge bases: this phone's database. */
+    private val aiStorage: com.kaivoflow.core.ai.knowledge.AiStorage,
 ) {
     // Step data capture: redacted, limited and written off the Run's thread (bounded channel).
     private val captureRecorder: ChannelStepExecutionRecorder by lazy {
@@ -88,7 +92,7 @@ class FlowEngine @Inject constructor(
         KaivoExpressionEvaluator()
     }
 
-    private val registry: NodeRegistry by lazy { NodeCatalog.registry(deviceGateway, approvals) }
+    private val registry: NodeRegistry by lazy { NodeCatalog.registry(deviceGateway, approvals, aiStorage) }
 
     suspend fun resolveEffectiveFlow(flow: Flow): Flow {
         val scopedVars = runCatching { variableRepository.resolveVariables(flow.groupId) }.getOrNull().orEmpty()
@@ -166,7 +170,7 @@ class FlowEngine @Inject constructor(
     fun isRunning(flowId: String): Boolean = activeRuns.isOwned(flowId)
 
     /** Manual, test and Sub-Flow starts are never deferred; every other trigger kind comes from the Spark Inbox. */
-    private fun isInboxTrigger(trigger: RunTrigger) = trigger.kind.lowercase() !in setOf("manual", "test", "subflow")
+    private fun isInboxTrigger(trigger: RunTrigger) = trigger.kind.lowercase() !in setOf("manual", "test", "subflow", "mcp", "error")
 
     /**
      * Runs a Flow and stores the result.
@@ -259,6 +263,7 @@ class FlowEngine @Inject constructor(
             // The runner returns a Canceled record on cancellation; save it even though we are cancelled.
             withContext(NonCancellable) { persist(effectiveFlow, record) }
             finalSaved = true
+            startErrorFlow(effectiveFlow, trigger, mode, record)
             return record
         } finally {
             activeRuns.release(flow.id, job)
@@ -273,6 +278,21 @@ class FlowEngine @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    /** Error Flows run off the failed Run's coroutine, so the Inbox and the caller never wait for them. */
+    private val errorFlowScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * n8n's error workflow: when an automatic Run fails and the Flow names an error Flow, that Flow runs with one item that
+     * describes the failure. Manual and test Runs never start it (the person is already looking), and a failing error Flow
+     * never starts another one, so there is no loop.
+     */
+    private fun startErrorFlow(flow: Flow, trigger: RunTrigger, mode: ExecutionMode, record: RunRecord) {
+        val plan = ErrorFlowPlan.of(flow, trigger, mode, record) ?: return
+        errorFlowScope.launch {
+            runCatching { runById(plan.errorFlowId, plan.trigger, ExecutionMode.Production) }
         }
     }
 
@@ -317,6 +337,17 @@ class FlowEngine @Inject constructor(
     ): StepRun {
         val effectiveFlow = resolveEffectiveFlow(flow)
         return runner.testStep(effectiveFlow, stepId, input, upstream) { _events.value = it }
+    }
+
+    /** [testStep] plus the items of every output port, for walking a draft branch by branch. Same guarantees: nothing is saved as a Run. */
+    suspend fun testStepWithPorts(
+        flow: Flow,
+        stepId: String,
+        input: List<com.kaivoflow.core.model.FlowData>,
+        upstream: Map<String, Map<Int, List<com.kaivoflow.core.model.FlowData>>> = emptyMap(),
+    ): Pair<StepRun, Map<Int, List<com.kaivoflow.core.model.FlowData>>> {
+        val effectiveFlow = resolveEffectiveFlow(flow)
+        return runner.testStepWithPorts(effectiveFlow, stepId, input, upstream) { _events.value = it }
     }
 
     fun cancel(flowId: String) {

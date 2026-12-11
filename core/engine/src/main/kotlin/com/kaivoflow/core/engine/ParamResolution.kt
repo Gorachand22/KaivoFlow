@@ -167,11 +167,6 @@ class ParamResolver(private val evaluator: ExpressionEvaluator) {
         }
     }
 
-    fun resolveString(value: Any?, scope: Map<String, Any?>, field: String): String {
-        val resolved = resolveValue(value, scope) ?: return ""
-        return Values.asString(resolved)
-    }
-
     // ---- schema driven ----
 
     /** Resolves [stored] values of a current-format Step. */

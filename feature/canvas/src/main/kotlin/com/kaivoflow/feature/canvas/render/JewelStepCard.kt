@@ -101,6 +101,8 @@ fun JewelStepCard(
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onRename: () -> Unit = {},
+    /** Shown on a failed card: opens Ask AI with this Step's error. Null hides the button. */
+    onFixWithAi: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = KaivoTheme.colors
@@ -139,7 +141,8 @@ fun JewelStepCard(
         label = "cardStateBorder",
     )
     val contentAlpha by animateFloatAsState(
-        targetValue = look.contentAlpha,
+        // A switched-off Step stays readable but clearly out of the path.
+        targetValue = if (step.isDisabled) look.contentAlpha * 0.45f else look.contentAlpha,
         animationSpec = policy.tweenSpec<Float>(MotionTokenValues.EMPHASIZED_MS),
         label = "cardContentAlpha",
     )
@@ -173,6 +176,24 @@ fun JewelStepCard(
         )
     } else {
         remember { mutableStateOf(1f) }
+    }
+    // A light sweeping along the bottom edge while the Step works, so "busy" reads at a glance even when the glow is subtle.
+    val sweep: State<Float> = if (running && policy.runLoops) {
+        rememberInfiniteTransition(label = "cardSweep").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(1100), repeatMode = RepeatMode.Restart),
+            label = "cardSweepPhase",
+        )
+    } else {
+        remember { mutableStateOf(-1f) }
+    }
+    val failed = step.status == StepRunStatus.Failed
+    // Running glows in the Step's own category colour; failure glows red; selection stays gold.
+    val glowColor = when {
+        failed -> colors.statusError
+        running -> accent
+        else -> colors.royalGold
     }
 
     // One-shot effects on state transitions. The first composition never replays one.
@@ -226,18 +247,37 @@ fun JewelStepCard(
                     shape = KaivoShapes.stepCard,
                 )
                 .drawWithCache {
-                    // Gradient built once per size; the per-frame cost is one drawCircle with an alpha.
+                    // Gradients built once per size and colour; the per-frame cost is a circle, two thin rects and alphas.
                     val glowRadius = size.width * 0.7f
                     val glowCenter = Offset(0f, size.height / 2f)
                     val glowBrush = Brush.radialGradient(
-                        colors = listOf(colors.royalGold.copy(alpha = 0.22f), Color.Transparent),
+                        colors = listOf(glowColor.copy(alpha = 0.26f), Color.Transparent),
                         center = glowCenter,
                         radius = glowRadius,
                     )
+                    // Category identity: a thin colour band across the top, strongest at the medallion side.
+                    val bandHeight = 3.dp.toPx()
+                    val bandBrush = Brush.horizontalGradient(listOf(accent, accent.copy(alpha = 0.55f), accent.copy(alpha = 0.08f)))
+                    val sweepHeight = 2.5.dp.toPx()
+                    val sweepWidth = size.width * 0.35f
                     onDrawBehind {
                         val g = glowAlpha * breath.value
                         if (g > 0.01f) {
                             drawCircle(brush = glowBrush, radius = glowRadius, center = glowCenter, alpha = g.coerceIn(0f, 1f))
+                        }
+                        drawRect(brush = bandBrush, size = androidx.compose.ui.geometry.Size(size.width, bandHeight))
+                        val phase = sweep.value
+                        if (phase >= 0f) {
+                            val x = -sweepWidth + phase * (size.width + sweepWidth)
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color.Transparent, accent, Color.Transparent),
+                                    startX = x,
+                                    endX = x + sweepWidth,
+                                ),
+                                topLeft = Offset(x, size.height - sweepHeight),
+                                size = androidx.compose.ui.geometry.Size(sweepWidth, sweepHeight),
+                            )
                         }
                     }
                 }
@@ -297,6 +337,17 @@ fun JewelStepCard(
                     )
                 }
             }
+            val error = step.errorMessage
+            if (failed && !error.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error,
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = colors.statusError,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val badge: Pair<String, BadgeKind> = when {
@@ -313,7 +364,14 @@ fun JewelStepCard(
                 }
                 // One call site, so a change of text or kind crossfades instead of swapping.
                 AnimatedStatusBadge(badge.first, badge.second)
+                if (step.isPinned && !step.isFrozen) {
+                    Spacer(Modifier.width(6.dp))
+                    StatusBadge("Pinned", BadgeKind.Gold)
+                }
                 Spacer(Modifier.weight(1f))
+                if (failed && onFixWithAi != null) {
+                    FixWithAiPill(onFixWithAi)
+                }
                 if (step.attempts > 1) {
                     StatusBadge("${step.attempts} tries", BadgeKind.Warning)
                 }
@@ -376,6 +434,30 @@ fun JewelStepCard(
                 }
             }
         }
+    }
+}
+
+/** One tap from a red card to Ask AI with the error already written. */
+@Composable
+private fun FixWithAiPill(onClick: () -> Unit) {
+    val colors = KaivoTheme.colors
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(Brush.horizontalGradient(listOf(colors.royalGold, colors.imperialAmethyst)))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Fix this Step with AI" }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(KaivoIcons.icon("sparkles"), contentDescription = null, tint = colors.canvasVoid, modifier = Modifier.size(13.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "Fix with AI",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = colors.canvasVoid,
+            maxLines = 1,
+        )
     }
 }
 

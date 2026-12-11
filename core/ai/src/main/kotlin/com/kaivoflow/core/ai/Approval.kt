@@ -83,9 +83,11 @@ class ApprovalPolicy(
      */
     suspend fun decide(tool: AgentTool, arguments: Map<String, Any?>, onRequest: (suspend (ApprovalRequest) -> Unit)? = null): ApprovalDecision {
         if (!isOffered(tool)) return ApprovalDecision.Denied("${tool.name} is not available here")
-        if (tool.risk == ToolRisk.Read || (tool.risk == ToolRisk.WriteDraft && host == ApprovalHost.Interactive)) return ApprovalDecision.Approved
+        // The call's own risk: the same tool may be harmless one time and act on the world the next.
+        val risk = tool.riskFor(arguments).let { if (it.ordinal < tool.risk.ordinal) tool.risk else it }
+        if (risk == ToolRisk.Read || (risk == ToolRisk.WriteDraft && host == ApprovalHost.Interactive)) return ApprovalDecision.Approved
         if (host == ApprovalHost.Unattended) {
-            if (tool.risk != ToolRisk.ExternalEffect) return ApprovalDecision.Denied("${tool.name} needs a person to confirm")
+            if (risk != ToolRisk.ExternalEffect) return ApprovalDecision.Denied("${tool.name} needs a person to confirm")
             if (tool.name !in unattendedAllow) return ApprovalDecision.Denied("${tool.name} is not allowed to run without asking")
             val n = (unattendedCalls[tool.name] ?: 0) + 1
             if (n > maxUnattendedCallsPerTool) return ApprovalDecision.Denied("${tool.name} reached its limit of $maxUnattendedCallsPerTool calls for this run")
@@ -95,11 +97,11 @@ class ApprovalPolicy(
         val cb = callback ?: return ApprovalDecision.Denied("no one is available to confirm ${tool.name}")
         val request = ApprovalRequest(
             toolName = tool.name,
-            risk = tool.risk,
+            risk = risk,
             description = redactor.redact(tool.description),
             target = redactor.redact(tool.describeTarget(arguments)),
             arguments = (redactor.redactValue(arguments) as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap(),
-            requiresTypedConfirmation = tool.risk == ToolRisk.Destructive,
+            requiresTypedConfirmation = risk == ToolRisk.Destructive,
         )
         return try {
             onRequest?.invoke(request)

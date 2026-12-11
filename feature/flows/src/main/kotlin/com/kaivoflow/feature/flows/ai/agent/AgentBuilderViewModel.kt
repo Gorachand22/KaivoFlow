@@ -281,6 +281,7 @@ class AgentBuilderViewModel @Inject constructor(
     private val flowEngine: FlowEngine,
     private val publication: AgentPublicationService,
     private val runHistory: AgentRunHistorySource,
+    private val testRunner: AgentTestRunner,
     /** The Test Run sheet attaches to this to show approve/deny cards before a tool acts on the phone. */
     val approvalRelay: ApprovalRelay,
     savedStateHandle: SavedStateHandle,
@@ -314,7 +315,13 @@ class AgentBuilderViewModel @Inject constructor(
     private fun observeAgents() {
         viewModelScope.launch {
             agentRepository.observeAgents().collect { agents ->
-                _uiState.update { it.copy(availableAgents = agents) }
+                _uiState.update { st ->
+                    // Ask AI may change this agent while the builder is in the back stack: a newer saved copy wins, so the
+                    // builder never shows (or saves over) an older version.
+                    val fresh = agents.firstOrNull { it.id == st.agent.id }
+                    val adopt = fresh != null && fresh.updatedAt > st.agent.updatedAt
+                    st.copy(availableAgents = agents, agent = if (adopt) fresh!! else st.agent)
+                }
             }
         }
     }
@@ -356,10 +363,6 @@ class AgentBuilderViewModel @Inject constructor(
             _uiState.update { it.copy(workspaceVars = vars) }
         }
     }
-
-    /** Global scope of one agent call: `$vars`, `$now`, `$today` and the agent as flow info. No item data, no environment. */
-    private fun agentScope(agent: CustomAgent): Map<String, Any?> =
-        GlobalScope.build(_uiState.value.workspaceVars, flowId = agent.id, flowName = agent.name)
 
     private fun loadProviderConfig() {
         viewModelScope.launch {
@@ -496,13 +499,17 @@ class AgentBuilderViewModel @Inject constructor(
         _uiState.update { it.copy(agent = it.agent.copy(instructions = instructions)) }
     }
 
-    fun addSkill(name: String, description: String = "") {
-        val skill = AgentSkill(name = name, description = description)
+    fun addSkill(name: String, description: String = "", instructions: String = "") {
+        val skill = AgentSkill(name = name.trim(), description = description.trim(), instructions = instructions.trim())
         _uiState.update { it.copy(agent = it.agent.copy(skills = it.agent.skills + skill)) }
     }
 
     fun removeSkill(skillId: String) {
         _uiState.update { it.copy(agent = it.agent.copy(skills = it.agent.skills.filterNot { s -> s.id == skillId })) }
+    }
+
+    fun toggleSkill(skillId: String) {
+        _uiState.update { st -> st.copy(agent = st.agent.copy(skills = st.agent.skills.map { if (it.id == skillId) it.copy(isEnabled = !it.isEnabled) else it })) }
     }
 
     fun toggleWebSearch(enabled: Boolean) {
@@ -659,55 +666,10 @@ class AgentBuilderViewModel @Inject constructor(
             val startTime = System.currentTimeMillis()
             val currentAgent = _uiState.value.agent
 
-            val targetCred = currentAgent.credentialId?.let { id -> _uiState.value.credentials.find { it.id == id } }
-                ?: _uiState.value.credentials.firstOrNull { it.id == _uiState.value.providerConfig.credentialId }
-                ?: _uiState.value.credentials.firstOrNull { it.type.contains("openai", ignoreCase = true) }
-                ?: _uiState.value.credentials.firstOrNull()
-            if (targetCred == null) { failTest(prompt, "Add an AI credential first.", startTime); return@launch }
-            if (currentAgent.model.isBlank()) { failTest(prompt, "Choose a model first.", startTime); return@launch }
-
-            // Non-secret credential fields may be expressions (spec P3); a bad one ends the test with its message.
-            val loaded = vault.load(targetCred.id, targetCred.type, targetCred.name) { type, stored ->
-                CredentialExpr.resolveFields(type, stored, evaluator, agentScope(currentAgent))
-            }
-            val cred = when (loaded) {
-                is CredentialVaultBridge.Loaded.Failed -> { failTest(prompt, loaded.message, startTime); return@launch }
-                is CredentialVaultBridge.Loaded.Ok -> loaded.credential
-            }
-
-            // Instructions and knowledge may hold expressions; they are resolved here, on every call (spec P3).
-            val system = when (val built = AgentPrompt.buildSystem(currentAgent, resolver, agentScope(currentAgent))) {
-                is AgentPrompt.Built.Ok -> built.text
-                is AgentPrompt.Built.Failed -> { failTest(prompt, built.message, startTime); return@launch }
-            }
-
-            val compiled = AgentFlowCompiler.compile(
-                agent = currentAgent,
-                systemText = system,
-                task = prompt,
-                provider = cred.provider,
-                model = currentAgent.model,
-                credentialId = targetCred.id,
-                baseUrl = cred.baseUrl,
-            )
-            val run = try {
-                flowEngine.testStep(compiled.flow, compiled.stepId, compiled.input)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failTest(prompt, e.message ?: "The model call failed.", startTime)
-                return@launch
-            }
-
-            val ok = run.status == StepRunStatus.Succeeded
-            val item = run.output.firstOrNull()?.json.orEmpty()
-            val answer = (item["answer"] as? String)?.takeIf { it.isNotBlank() }
-            val meta = item["_ai"] as? Map<*, *>
-            val text = buildString {
-                if (ok) append(answer ?: "The agent finished without an answer.") else append("Test failed.\n").append(run.error ?: "The agent could not finish.")
-                if (meta != null) append("\n\n").append("Steps: ${meta["iterations"]} · tool calls: ${meta["toolCalls"]} · tokens: ${meta["totalTokens"]}")
-                if (compiled.unavailableTools.isNotEmpty()) append("\n\nNot offered to the model: ").append(compiled.unavailableTools.joinToString("; "))
-            }.trim()
+            // The same runner Ask AI's test_agent uses, so a test behaves the same from either place.
+            val result = testRunner.run(currentAgent, prompt, knownCredentials = _uiState.value.credentials)
+            val ok = result.ok
+            val text = result.text
 
             val session = AgentSession(
                 id = UUID.randomUUID().toString(),
@@ -725,20 +687,6 @@ class AgentBuilderViewModel @Inject constructor(
                     agent = it.agent.copy(sessions = listOf(session) + it.agent.sessions),
                 )
             }
-        }
-    }
-
-    /** A bad expression ends the test run with a readable message; nothing is sent to the model and nothing crashes. */
-    private fun failTest(prompt: String, message: String, startTime: Long) {
-        val text = "Could not run this agent.\n$message"
-        val session = AgentSession(
-            status = "Error",
-            prompt = prompt,
-            response = text,
-            durationMs = System.currentTimeMillis() - startTime,
-        )
-        _uiState.update {
-            it.copy(isTesting = false, testSessionOutput = text, agent = it.agent.copy(sessions = listOf(session) + it.agent.sessions))
         }
     }
 

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Websites can ask for the microphone (calls, voice search). Granted per site, only when the person allows it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Saving to Download/ needs this only before Android 10. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- The browser's download engine keeps running in the background through a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Background play: a page's video or music keeps playing with the app in the background (opt-in). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Fingerprint / face / PIN before showing or filling a saved password. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Floating browser window over other apps (only when the person allows it in Android settings). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <application>
+        <service
+            android:name=".download.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".media.MediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- The browser in a small window over other apps. -->
+        <service
+            android:name=".floating.FloatingBrowserService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating browser window the person opened over other apps" />
+        </service>
+
+        <!-- Starts scheduled downloads when they are due. Only the app's own alarm targets it. -->
+        <receiver
+            android:name=".download.DownloadAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Scheduled browser automations: the alarm starts the service, which runs them in a hidden tab. -->
+        <receiver
+            android:name=".automation.RpaAlarmReceiver"
+            android:exported="false" />
+        <service
+            android:name=".automation.RpaService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Shares images and saved pages with other apps. -->
+        <provider
+            android:name=".download.BrowserFileProvider"
+            android:authorities="${applicationId}.browser.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/browser_file_paths" />
+        </provider>
+    </application>
+</manifest>

@@ -9,8 +9,6 @@ internal sealed interface RawSegment {
 }
 
 internal object TemplateScanner {
-    fun hasCode(text: String): Boolean = text.contains("{{")
-
     /** Splits [text] into literal and `{{ }}` parts. Quote aware: `}}` inside a string does not close. */
     fun scan(text: String): List<RawSegment> {
         val out = ArrayList<RawSegment>()

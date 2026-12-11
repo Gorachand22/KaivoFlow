@@ -67,6 +67,9 @@ class EngineSources @Inject constructor(
     private val battery = BatteryTracker { thresholds }
     private val wifiTracker = WifiTracker()
 
+    /** Phone-event Sparks (charger, screen, calls, apps, shake, network...). */
+    val phone = PhoneEventSources(context, events)
+
     private var batteryReceiver: BroadcastReceiver? = null
     private var headsetReceiver: BroadcastReceiver? = null
     private var bluetoothReceiver: BroadcastReceiver? = null
@@ -83,6 +86,7 @@ class EngineSources @Inject constructor(
     fun start() {
         synchronized(lock) {
             if (scope == null) scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            phone.start(scope!!)
             Unit
         }
     }
@@ -90,6 +94,7 @@ class EngineSources @Inject constructor(
     fun stop() {
         synchronized(lock) {
             unregisterBattery(); unregisterHeadset(); unregisterBluetooth(); unregisterWifi()
+            phone.stop()
             ticker?.cancel(); ticker = null
             wifiTracker.reset()
             scope?.cancel(); scope = null
@@ -104,6 +109,10 @@ class EngineSources @Inject constructor(
         val wantBluetooth = SparkQueries.enabled(live, SparkTypes.BLUETOOTH).isNotEmpty()
         val wantWifi = SparkQueries.enabled(live, SparkTypes.WIFI).isNotEmpty()
         val wantDwell = SparkQueries.enabled(live, SparkTypes.GEOFENCE).isNotEmpty()
+        val wantPhone = com.kaivoflow.core.engine.alwayson.PhoneEventSparks.all.map { it.id }
+            .filter { SparkQueries.enabled(live, it).isNotEmpty() }.toSet()
+        val shakeThreshold = SparkQueries.enabled(live, com.kaivoflow.core.engine.alwayson.PhoneEventSparks.SHAKE)
+            .minOfOrNull { (_, s) -> when (s.paramString("sensitivity", "medium")) { "low" -> 3.2; "high" -> 1.8; else -> 2.5 } } ?: 2.5
         synchronized(lock) {
             if (scope == null) return  // stopped meanwhile
             if (wantBattery) registerBattery() else unregisterBattery()
@@ -111,6 +120,7 @@ class EngineSources @Inject constructor(
             if (wantBluetooth) registerBluetooth() else unregisterBluetooth()
             if (wantWifi) registerWifi() else unregisterWifi()
             if (wantDwell) startTicker() else { ticker?.cancel(); ticker = null }
+            phone.refresh(wantPhone, shakeThreshold)
         }
     }
 
@@ -334,5 +344,25 @@ class SourcesRegistrar @Inject constructor(
             },
         )
         write(SparkTypes.BLUETOOTH, com.kaivoflow.core.engine.alwayson.BluetoothDelivery.registration(btPlan, running && active.bluetooth))
+        // Phone events: armed while their source is registered; a missing permission says so instead of looking armed.
+        val phoneState = com.kaivoflow.core.engine.alwayson.PhoneEventSparks
+        for (def in phoneState.all) {
+            val type = def.id
+            val state = when {
+                type == phoneState.NFC -> {
+                    val adapter = runCatching { android.nfc.NfcAdapter.getDefaultAdapter(context) }.getOrNull()
+                    if (adapter?.isEnabled == true) com.kaivoflow.core.engine.alwayson.SparkRegState.armed("nfc tag reader")
+                    else com.kaivoflow.core.engine.alwayson.SparkRegState.failed(com.kaivoflow.core.engine.FailureCode.PermissionMissing, "NFC is off or missing")
+                }
+                type == phoneState.CALL && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED ->
+                    com.kaivoflow.core.engine.alwayson.SparkRegState.failed(com.kaivoflow.core.engine.FailureCode.PermissionMissing, "READ_PHONE_STATE")
+                type == phoneState.APP_LAUNCH && !sources.phone.usageAccess() ->
+                    com.kaivoflow.core.engine.alwayson.SparkRegState.failed(com.kaivoflow.core.engine.FailureCode.PermissionMissing, "Usage access")
+                !running -> pending
+                sources.phone.active(type) -> armed
+                else -> com.kaivoflow.core.engine.alwayson.SparkRegState.pending("registering")
+            }
+            write(type, state)
+        }
     }
 }

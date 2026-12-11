@@ -52,6 +52,7 @@ class DeviceEvents @Inject constructor(
 
     /** Called from the manifest receiver inside `goAsync`. Writes the Inbox row and returns; no service is started from here. */
     suspend fun sms(sender: String, body: String, timestampMs: Long): Int {
+        PhoneEventTap.sms(sender, body, timestampMs)
         val at = clock.now()
         evidence.record(TriggerSpecs.SMS, at)
         return intake.dispatch(
@@ -65,6 +66,7 @@ class DeviceEvents @Inject constructor(
     // ---- Notification ----
 
     suspend fun notification(packageName: String, sbnKey: String, postTime: Long, title: CharSequence?, text: CharSequence?, ongoing: Boolean): Int {
+        PhoneEventTap.notification(packageName, title, text, postTime, ongoing)
         if (packageName == context.packageName) evidence.record(EVIDENCE_PROBE_NOTIFICATION, clock.now()) // self-test probe (ST5, spec 6.4)
         if (!notificationInterest.mightMatch(packageName)) return 0
         evidence.record(TriggerSpecs.NOTIFICATION, clock.now())
@@ -80,6 +82,14 @@ class DeviceEvents @Inject constructor(
             sourceId = EventKeys.notification(sbnKey, postTime),
             source = IntakeSource.Event,
         )
+    }
+
+    // ---- Phone events (charger, screen, calls, apps, NFC...): one path for every MacroDroid-style Spark ----
+
+    suspend fun phone(kind: String, payload: Map<String, Any?>, key: String): Int {
+        val at = clock.now()
+        evidence.record(kind, at)
+        return intake.dispatch(kind, payload + ("timestamp" to at), sourceId = "$kind:$key", source = IntakeSource.Event)
     }
 
     // ---- Battery, Wi-Fi, headset (sourced by the Engine) ----

@@ -106,7 +106,12 @@ fun KaivoInputField(
                 } else {
                     ParamInput(
                         value = text,
-                        onValueChange = { onValueChange(ExprInputModes.withText(value, it)) },
+                        onValueChange = {
+                            // Typing {{ switches to an expression (n8n's rule), so suggestions and the preview show at once.
+                            if (scope != null && it.contains("{{")) {
+                                onValueChange(ExprInputModes.withText(ExprInputModes.toExpression(value), com.kaivoflow.feature.canvas.inspector.params.ExprAutoClose.close(it)))
+                            } else onValueChange(ExprInputModes.withText(value, it))
+                        },
                         label = label,
                         enabled = enabled,
                         singleLine = !multiline,

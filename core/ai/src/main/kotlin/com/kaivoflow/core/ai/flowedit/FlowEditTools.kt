@@ -57,9 +57,12 @@ class FlowEditTools(
 
     private fun edit(name: String, description: String, schema: Map<String, Any?>, run: (Map<String, Any?>) -> String) =
         T(name, description, schema, ToolRisk.WriteDraft) { a ->
-            val before = draft.editCount()
-            val text = run(a)
-            ToolOutcome(redactor.redact(text), isError = draft.editCount() > before && draft.lastFailed())
+            // One edit at a time, so sub-agents working in parallel cannot mix up whose edit failed.
+            synchronized(draft) {
+                val before = draft.editCount()
+                val text = run(a)
+                ToolOutcome(redactor.redact(text), isError = draft.editCount() > before && draft.lastFailed())
+            }
         }
 
     private fun overview() = T(
@@ -67,7 +70,8 @@ class FlowEditTools(
     ) {
         val summary = FlowSummary.of(draft.flow)
         val mermaid = if (draft.flow.steps.isNotEmpty()) "\n\n" + MermaidWorkflowCodec.toMermaid(draft.flow, catalog) else ""
-        ToolOutcome(redactor.redact(summary + mermaid))
+        val problems = FlowStructure.report(draft.flow)?.let { "\n\nProblems with the shape of this Flow (fix them before you finish):\n$it" }.orEmpty()
+        ToolOutcome(redactor.redact(summary + mermaid + problems))
     }
 
     private fun listSteps() = T(
@@ -78,7 +82,14 @@ class FlowEditTools(
         "check_flow", "Runs the app's own checks on the draft Flow and lists what is missing or broken.", obj(emptyMap()), ToolRisk.Read,
     ) {
         val issues = catalog.validate(draft.flow)
-        ToolOutcome(if (issues.isEmpty()) "No problems found." else issues.joinToString("\n") { "- ${it.message}" + (it.stepId?.let { id -> " (step $id)" } ?: "") })
+        val structure = FlowStructure.check(draft.flow)
+        val lines = issues.map { i ->
+            "- ${i.message}" + (i.stepId?.let { id -> " (step $id)" } ?: "") + (i.params.takeIf { it.isNotEmpty() }?.let { " [setting: ${it.joinToString()}]" } ?: "")
+        } + structure.map { "- ${it.message}" }
+        ToolOutcome(
+            if (lines.isEmpty()) "No problems found."
+            else "${lines.size} problem(s). The Flow is not finished until this list is empty:\n" + lines.joinToString("\n"),
+        )
     }
 
     private fun searchNodes() = T(

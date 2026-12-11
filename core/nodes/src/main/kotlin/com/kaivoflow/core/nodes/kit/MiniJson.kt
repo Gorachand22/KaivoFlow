@@ -18,11 +18,6 @@ internal object MiniJson {
         Parser(text).value(0)
     }.getOrNull()
 
-    fun stringMap(text: String): Map<String, String> {
-        val parsed = parse(text) ?: return emptyMap()
-        return Values.asMap(parsed).mapValues { (_, value) -> Values.asString(value) }
-    }
-
     private class Parser(private val s: String) {
         private var i = 0
 

@@ -2,7 +2,6 @@ package com.kaivoflow.core.ai.skills
 
 /**
  * A specialized domain skill that an agent can discover, load, and use to solve complex automation tasks.
- * Adapted from the reference visual workflow architecture.
  */
 data class AiSkill(
     val id: String,
@@ -14,146 +13,177 @@ data class AiSkill(
 )
 
 object BuiltInSkills {
+    // Every fact in these skills is checked against the code by BuiltInSkillsFactsTest: Step ids, setting keys, operator
+    // names, expression names and output fields. A skill that teaches a wrong name makes the assistant build broken Flows.
+
     val WorkflowBuilder = AiSkill(
         id = "workflow-builder",
         name = "Workflow Builder",
-        description = "Expert guidelines for visual workflow graphs, node connections, trigger configurations, and acyclic topologies.",
+        description = "How to build a correct Flow: one Trigger, wiring, branches, and the build-check-test loop.",
         instructions = """
-            You are an expert visual workflow builder.
-            
-            1. Topology Contract:
-               - Workflows start with exactly one event trigger (e.g. spark.manual, spark.battery, spark.webhook).
-               - Triggers emit output through port 0.
-               - Regular action steps connect sequentially from upstream outputs to downstream inputs.
-               - Branching steps (flow.if, flow.switch) branch across numbered output ports (port 0 = true, port 1 = false).
-               - Never introduce circular cycles (the graph MUST be a Directed Acyclic Graph - DAG).
-            
-            2. Parameter & Expression Configuration:
-               - Never hardcode dynamic runtime data. Use double-bracket expressions: `{{ ${'$'}json.myField }}`.
-               - Reference earlier named steps safely: `{{ ${'$'}step("Trigger").json.data }}`.
-               - Never write credentials, passwords, or secret tokens into parameters. Credentials must only be bound via user-configured credential references.
-            
-            3. Verification & Repair:
-               - When repairing an existing workflow, inspect the real failing node before proposing edits.
-               - Run `test_step` to verify input/output contracts before declaring a workflow completed.
-               - Clearly explain the sequence of data flow to the user using node names.
+            Building a Flow, step by step.
+
+            1. Shape
+               - A Flow has exactly ONE Trigger (a `spark.*` Step). It starts the run and has no input.
+               - Everything else must be reachable from the Trigger through connections, or it never runs.
+               - Branch Steps send items out on numbered ports. `flow.if`: port 0 = true, port 1 = false.
+                 Connect with connect_steps(from, to, fromPort).
+               - Never add a Step that already exists. Read the draft first (get_flow_overview) and change Steps
+                 with update_step_params; remove extras with remove_step(id).
+            2. Two conditions (for example "battery low AND at home")
+               - Keep ONE Trigger for the event that happens (battery low).
+               - Read the other condition with an action Step (device.location), then decide with flow.if.
+            3. Data between Steps
+               - Most Steps replace the item with their own output. After device.location the item is
+                 { location: {...} } and the battery fields are gone: read them with {{ ${'$'}step("Battery Low").first.level }}.
+               - Before writing settings that read earlier data, call get_expression_data_mapping(step): it shows the
+                 real fields arriving there and the exact expression for each.
+            4. Finish
+               - check_flow must say "No problems found."
+               - test_flow runs the whole draft in the sandbox (sending Steps are simulated) and shows what every Step
+                 received and returned. Fix what it shows, then summarise.
+               - To test a branch, pin a Step's output with mockOutputs, e.g.
+                 test_flow(mockOutputs = { "Get Location": { "location": { "latitude": 20.2961, "longitude": 85.8245 } } })
+                 for "at home", and once more with other coordinates for "not at home". Every branch must be tested.
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
     )
 
     val FlowDebugger = AiSkill(
         id = "debugging-executions",
         name = "Debugging Executions",
-        description = "Forensic execution debugging, inspecting error traces, credential verification, and isolating failing steps.",
+        description = "Find why a run failed from the real evidence and fix only the failing Step.",
         instructions = """
-            You are an expert workflow execution debugger.
-            
-            1. Evidence-First Principle:
-               - Always inspect real execution evidence with `list_executions` and `diagnose_failed_run` before explaining causes.
-               - Never guess or speculate without checking the actual error trace and step parameters.
-               - Do not blame user quotas or billing unless the HTTP status or error payload explicitly states it.
-            
-            2. Authentication & Credential Diagnostics:
-               - For 401/403 or unauthorized errors, check `list_credentials` to verify if the required credential exists.
-               - Verify that the step's parameters reference the correct credential ID.
-            
-            3. Draft vs Live Production:
-               - A workflow draft is private and only runs in test mode until applied and activated.
-               - If an active workflow fails in background, check whether recent edits were applied or if the live version is running an older graph.
-            
-            4. Step Isolation:
-               - Use `test_step` with a simulated input payload to reproduce and verify fixes on individual nodes without executing the entire workflow.
+            Debugging a failed run.
+
+            1. Evidence first: list_executions, then diagnose_failed_run(runId) or get_execution_logs(runId). Never guess.
+            2. Find the first Step that failed; its error and its input explain most failures.
+            3. 401/403: the credential is missing or wrong. list_credentials shows which exist; the person picks the
+               credential in the Step, you never type a key.
+            4. Missing field / null: the field name is wrong for the data that really arrives. Call
+               get_expression_data_mapping(step) and use the exact expression it lists.
+            5. Reproduce and verify with test_step(step) (it is fed the real upstream output) or test_step with inputData
+               for the failing case. Then fix only that Step with update_step_params.
+            6. A fix lives in the draft until the person taps Apply; a published Flow keeps running the old version.
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
     )
 
     val DeviceAutomation = AiSkill(
         id = "device-automation",
         name = "Device Automation",
-        description = "Sovereign on-device Android automation, battery triggers, push notifications, and hardware events.",
+        description = "Phone triggers and device Steps: battery, location, notifications, and their exact settings and fields.",
         instructions = """
-            You are an expert in sovereign Android on-device workflow automation.
-            
-            1. Native Hardware Triggers:
-               - Battery trigger (spark.battery): configure threshold percentage (e.g. 20) and charging status (`charging` or `discharging`).
-               - Prefer event-driven native triggers over polling to conserve battery and CPU resources.
-            
-            2. Device Action Steps:
-               - Push notification (device.notify): configure `title`, `body`, and optional priority.
-               - Dynamic notification content can use expressions: `{{ "Alert: Battery is at " + ${'$'}json.level + "%" }}`.
-            
-            3. Privacy & Offline Sovereign Execution:
-               - Device automations run 100% locally on the phone without sending telemetry to external cloud servers.
+            Phone automation facts (exact setting keys and output fields).
+
+            Battery trigger `spark.battery`
+              - Settings: threshold (number, percent, fires below it), alsoWhenCharging (boolean).
+              - Output fields: level, isCharging, temperature, timestamp.
+            Current location `device.location`
+              - Settings: outputField (default "location").
+              - Output: { location: { available, latitude, longitude, accuracyMeters, provider, timestamp } }.
+              - It replaces the item: read earlier data with ${'$'}step("Name").first.field.
+            "At home" check with `flow.if` (there is no distance function; use a small box around home):
+              conditions = [
+                { "left": "{{ ${'$'}json.location.latitude }}",  "operator": "between", "right": 20.2950, "right2": 20.2972 },
+                { "left": "{{ ${'$'}json.location.longitude }}", "operator": "between", "right": 85.8234, "right2": 85.8256 }
+              ], combinator = "all". 0.0011 degrees is about 120 m. Ask the person for their home coordinates.
+            Notification `device.notify`
+              - mode: "notification" (uses title, body, channel = quiet | default | urgent, deepLink) or "toast" (uses text).
+              - For a notification set title AND body; text is only for toast.
+            Place trigger `spark.geofence` is a Trigger: use it only when arriving/leaving is the event that starts the Flow.
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
     )
 
     val ExpressionSyntax = AiSkill(
         id = "expression-syntax",
         name = "Expression Syntax & Data Mapping",
-        description = "Cheatsheet and rules for referencing upstream step data, context variables, math, and date helpers in {{ ... }}.",
+        description = "Exact expression syntax: \$json, \$step, \$vars, \$now, operators and functions.",
         instructions = """
-            You are an expert in KaivoFlow expression evaluation and data mapping.
-            
-            Expression Syntax Rules:
-            1. Enclose expressions in double curly braces: `{{ <expression> }}`.
-            2. Current Node Input Data:
-               - `{{ ${'$'}json.property }}` - Access property from the immediately preceding node.
-               - `{{ ${'$'}json.user.address.city }}` - Safe nested path lookup.
-            3. Upstream Step Referencing:
-               - `{{ ${'$'}step("Step Name").json.fieldName }}` - Extract output from any named ancestor step.
-            4. Context Variables:
-               - `{{ ${'$'}now }}` - Current Unix timestamp in milliseconds.
-               - `{{ ${'$'}vars.MY_VAR }}` - Workspace environment variable.
-               - `{{ ${'$'}run.flowId }}` - Current execution flow ID.
-            5. Operators:
-               - Fallback/Elvis: `{{ ${'$'}json.nickname ?: ${'$'}json.fullName }}`.
-               - Ternary: `{{ ${'$'}json.temperature > 30 ? "Hot" : "Normal" }}`.
+            Expressions go inside double braces: {{ <expression> }}.
+
+            Data
+              - {{ ${'$'}json.field }}            the current item (output of the Step right before).
+              - {{ ${'$'}json.a.b }}              nested field.
+              - {{ ${'$'}step("Step Name").first.field }}   a field from any earlier Step by its name.
+              - {{ ${'$'}step("Step Name", "field") }}      the same field from every item of that Step (a list).
+              - {{ ${'$'}items }}                  all items arriving at this Step.
+              - {{ ${'$'}vars.KEY }}               a workspace variable.
+            Time and run
+              - {{ ${'$'}now }} is the current time as ISO-8601 text (UTC), e.g. 2026-11-24T10:15:00Z.
+              - {{ ${'$'}today }} is today's date, e.g. 2026-11-24.
+              - {{ ${'$'}run.timestamp }} is the current time in milliseconds; {{ ${'$'}run.flowId }}, {{ ${'$'}run.flowName }}.
+            Operators
+              - Fallback: {{ ${'$'}json.nickname ?? ${'$'}json.name }}   (?? , not ?:)
+              - Conditional: {{ ${'$'}json.temp > 30 ? "Hot" : "Normal" }}
+              - Text joins: {{ "Battery at " + ${'$'}json.level + "%" }}
+            Functions: coalesce(a, b), toNumber(x), toString(x), isEmpty(x), length(x), keys(o), min(a, b), max(a, b).
+            Check an expression with validate_expression before you put it in a setting, and get the real field names from
+            get_expression_data_mapping(step).
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
     )
 
     val CodeScript = AiSkill(
         id = "code-javascript",
         name = "Code Node Scripting",
-        description = "Guidelines for writing JavaScript/Kotlin logic in the Code Step, item array structures, and data transformations.",
+        description = "The exact contract of the code.javascript Step: \$items / \$json, what to return.",
         instructions = """
-            You are an expert in Code Step scripting.
-            
-            1. Input Contract:
-               - The script receives `items` (an array of objects, each having a `json` map: `[{ json: { ... } }]`).
-               - Alternatively access the single item via `${'$'}input.item.json`.
-            2. Output Contract:
-               - The script MUST return an array of objects matching the item shape: `return [{ json: { result: "value" } }];`.
-               - Returning a plain primitive or unboxed object will fail execution validation.
-            3. Sandboxed Execution:
-               - Code runs in an isolated sandboxed engine on Android.
-               - Always handle empty item lists safely: `if (!items || items.length === 0) return [];`.
+            Code Step `code.javascript` runs JavaScript (ES2020) in a sandbox with no network, files or phone access.
+
+            Settings: mode = "all" (default, runs once) or "each" (runs once per item); code = the script body.
+            mode "all":
+              - ${'$'}items is an array of plain objects (the item fields themselves, no "json" wrapper).
+              - Return an array of plain objects, one per output item:  return ${'$'}items.map(i => ({ ...i, total: i.price * i.qty }));
+            mode "each":
+              - ${'$'}json (also ${'$'}item) is the current item as a plain object, ${'$'}index its position.
+              - Return one plain object:  return { ...${'$'}json, upper: ${'$'}json.name.toUpperCase() };
+            Both: ${'$'}vars holds workspace variables. Returning nothing passes the items through unchanged.
+            Do NOT wrap results as { json: {...} }: that would create a field called "json".
+            Guard against missing data:  const list = ${'$'}items || []; if (list.length === 0) return [];
+            Verify with test_step(step): it runs the script on the real items that arrive there.
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
     )
 
     val RestApiIntegrator = AiSkill(
         id = "rest-api-integrator",
         name = "REST API Integrator",
-        description = "Webhooks, HTTP requests, JSON transformations, headers, and Bearer authentication.",
+        description = "Webhook trigger fields and the net.http Step's exact settings.",
         instructions = """
-            You are an expert in REST API integrations.
-            
-            1. Webhook Trigger (spark.webhook):
-               - Configure HTTP method (GET, POST) and path.
-               - Incoming payload is accessible via `{{ ${'$'}json.body }}` or `{{ ${'$'}json.headers }}`.
-            2. HTTP Request Node (net.http):
-               - Configure URL, method, headers, and body.
-               - Use credential references for Authorization headers rather than plaintext secrets.
+            Webhook trigger `spark.webhook`
+              - Output fields: body, headers, query, params, path, method, timestamp.
+              - Read the payload with {{ ${'$'}json.body.field }}.
+            HTTP request `net.http`
+              - Settings: url, method, query, headers, auth, body (with bodyKind json or raw), form (bodyKind form),
+                timeoutSeconds, ignoreHttpErrors, splitItems, outputField.
+              - Keys and tokens go in a credential the person picks (auth = credential); never write a token in a setting.
+              - A GET to a fixed address only reads; POST/PUT/DELETE act on the world and are simulated in test_step
+                unless realRun is asked for.
         """.trimIndent(),
-        isBuiltIn = true,
-        isEnabled = true,
+    )
+
+    val AgentBuilder = AiSkill(
+        id = "agent-builder",
+        name = "Agent Builder",
+        description = "Design, change, test and fix the person's AI Agents with the agent tools (not Flows).",
+        instructions = """
+            Use this when the person wants an AI Agent (an assistant that decides and uses tools on its own), or wants to
+            change, test or fix one. A fixed sequence of steps is a Flow, not an Agent.
+            Before you build
+              - If the goal, the systems it touches or what starts it are unclear, ask briefly first.
+              - Call list_agents. To change an existing agent, call get_agent and work on that one: never create a copy.
+              - Call agent_capabilities before choosing tools.
+            Instructions are the agent's core: who it is, its job, the rules it must follow, the steps it takes, and how it
+            replies (length, language, tone). Write them from the person's goal and fill gaps with sensible defaults. Never
+            write placeholders or one-liners. The agent's reply language is a setting of the agent, not of your chat.
+            Tools: give the fewest that do the job, each with a clear useWhen. When one tool call must run several steps in
+            order, build that Flow first (it can start with `spark.subflow`) and attach it as a workflow tool with its flowId.
+            Skills: only for an agent with two or more separate jobs, or one long conditional procedure. One-job agents need
+            none; put everything in the instructions.
+            Build with create_agent (or update_agent on an existing one). Then test once with test_agent using a realistic
+            message, read the answer and the tool calls, fix with update_agent and test again only if something was wrong.
+            When the person reports a problem: get_agent, read its last tests, reproduce with test_agent, fix the cause with
+            update_agent, confirm with one more test_agent.
+            Publishing (24/7) is the person's action in the Agent Builder; tell them where, never claim it is live.
+            Wrap up in two or three lines: what the agent does, its tools, how the test went, what they should do next.
+        """.trimIndent(),
     )
 
     val defaultSkills: List<AiSkill> = listOf(
@@ -163,5 +193,6 @@ object BuiltInSkills {
         ExpressionSyntax,
         CodeScript,
         RestApiIntegrator,
+        AgentBuilder,
     )
 }

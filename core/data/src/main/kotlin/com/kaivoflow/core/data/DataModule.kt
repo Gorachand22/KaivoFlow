@@ -40,6 +40,12 @@ object DatabaseModule {
     @Provides fun agentMemoryDao(db: KaivoDatabase): AgentMemoryDao = db.agentMemoryDao()
     @Provides fun aiUsageDao(db: KaivoDatabase): AiUsageDao = db.aiUsageDao()
     @Provides fun aiEventDao(db: KaivoDatabase): AiEventDao = db.aiEventDao()
+    @Provides fun knowledgeDao(db: KaivoDatabase): KnowledgeDao = db.knowledgeDao()
+
+    /** Agent memory and knowledge bases for Flow Steps, kept in this database and redacted with the vault's secrets. */
+    @Provides @Singleton
+    fun aiStorage(memory: AgentMemoryDao, knowledge: KnowledgeDao, secrets: SecretValueSource): com.kaivoflow.core.ai.knowledge.AiStorage =
+        RoomAiStorage(memory, knowledge, secrets)
 
     @Provides
     @Singleton
