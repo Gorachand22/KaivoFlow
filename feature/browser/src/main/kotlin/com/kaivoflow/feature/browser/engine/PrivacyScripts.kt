@@ -83,26 +83,6 @@ internal object PrivacyScripts {
         })(${JSONObject.quote(password)});
     """.trimIndent()
 
-    /** Adds noise to canvas, audio and WebGL read-outs and hides hardware details trackers use to recognise a phone. */
-    val ANTI_FINGERPRINT: String = """
-        (function(){
-          try {
-            var step = 3 + Math.floor(Math.random() * 7);
-            var gid = CanvasRenderingContext2D.prototype.getImageData;
-            CanvasRenderingContext2D.prototype.getImageData = function(){ var r = gid.apply(this, arguments); for (var i = 0; i < r.data.length; i += 4 * step) r.data[i] ^= 1; return r; };
-            function noisy(c){ try { var x = c.getContext('2d'); if (!x || !c.width || !c.height) return; var w = Math.min(c.width, 8), h = Math.min(c.height, 8); var d = gid.call(x, 0, 0, w, h); for (var i = 0; i < d.data.length; i += 4 * step) d.data[i] ^= 1; x.putImageData(d, 0, 0); } catch(e) {} }
-            var tdu = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function(){ noisy(this); return tdu.apply(this, arguments); };
-            var tb = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function(){ noisy(this); return tb.apply(this, arguments); };
-            function gl(proto){ if (!proto) return; var gp = proto.getParameter; proto.getParameter = function(p){ if (p === 37445) return 'Google Inc.'; if (p === 37446) return 'ANGLE (Generic GPU)'; return gp.apply(this, arguments); }; }
-            gl(window.WebGLRenderingContext && WebGLRenderingContext.prototype); gl(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
-            if (window.AudioBuffer) { var gcd = AudioBuffer.prototype.getChannelData; AudioBuffer.prototype.getChannelData = function(){ var d = gcd.apply(this, arguments); for (var i = 0; i < d.length; i += 400) d[i] += 1e-7; return d; }; }
-            Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: function(){ return 4; } });
-            Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: function(){ return 4; } });
-            if (navigator.getBattery) navigator.getBattery = undefined;
-          } catch(e) {}
-        })();
-    """.trimIndent()
-
     /** Keeps pages believing they are on screen, so videos and music keep playing when the app is in the background. */
     val KEEP_VISIBLE: String = """
         (function(){

@@ -1,11 +1,5 @@
 package com.kaivoflow.feature.browser.ui
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,14 +15,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.runtime.key
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +40,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -55,48 +54,57 @@ import com.kaivoflow.core.browser.BrowserLibrary
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.design.KaivoTheme
 
+/** What the home page can do besides opening pages. */
+internal class StartPageActions(
+    val onSearchTap: () -> Unit,
+    val onOpen: (String) -> Unit,
+    val onOpenInNewTab: (String) -> Unit,
+    val onRemoveShortcut: (String) -> Unit,
+    val onRemoveRecent: (String) -> Unit,
+    val onCopy: (String) -> Unit,
+    val onOpenTabs: () -> Unit,
+    val onOpenDownloads: () -> Unit,
+    val onOpenHistory: () -> Unit,
+    val onFreeMemory: () -> Unit,
+    val onOpenReadLater: (com.kaivoflow.feature.browser.data.ReadLaterRow) -> Unit = {},
+    val onAllReadLater: () -> Unit = {},
+)
+
 /**
- * The browser's own home: a search pill, the person's shortcuts and recent pages. Shown for new tabs and when
- * the homepage setting points here. Shortcuts are edited by long-pressing them.
+ * The browser's own home: a search pill, a live monitor of what the browser is doing, the person's shortcuts and
+ * recent pages. Shown for new tabs and when the homepage setting points here.
  */
 @Composable
 internal fun StartPage(
     library: BrowserLibrary,
     incognito: Boolean,
     blockedAdsRules: Int,
-    onSearchTap: () -> Unit,
-    onOpen: (String) -> Unit,
-    onRemoveShortcut: (String) -> Unit,
+    monitor: MonitorData,
+    actions: StartPageActions,
+    readLater: List<com.kaivoflow.feature.browser.data.ReadLaterRow> = emptyList(),
 ) {
     val colors = KaivoTheme.colors
-    val motion = KaivoTheme.motionPolicy.animationsEnabled
-    val shimmer = rememberInfiniteTransition(label = "start")
-    val drift by shimmer.animateFloat(0f, 1f, infiniteRepeatable(tween(9_000, easing = LinearEasing), RepeatMode.Reverse), label = "drift")
     val accent = if (incognito) colors.imperialAmethyst else colors.royalGold
     var editing by remember { mutableStateOf<String?>(null) }
+    // The recents: one row per page, worked out once per change of the history (not on every frame).
+    val recents = remember(library.history) { library.history.asSequence().distinctBy { it.url }.take(6).toList() }
+    // A still glow (it used to drift forever, redrawing the page every frame).
+    val glow = remember(accent) { accent.copy(alpha = 0.16f) }
+    val rose = colors.velvetRose
 
     Box(
         Modifier
             .fillMaxSize()
             .background(colors.canvasVoid)
             .drawBehind {
-                val d = if (motion) drift else 0.5f
-                drawCircle(
-                    Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), accent.copy(alpha = 0f)), center = Offset(size.width * (0.2f + 0.6f * d), size.height * 0.18f), radius = size.width * 0.8f),
-                    radius = size.width * 0.8f,
-                    center = Offset(size.width * (0.2f + 0.6f * d), size.height * 0.18f),
-                )
-                drawCircle(
-                    Brush.radialGradient(listOf(colors.velvetRose.copy(alpha = 0.10f), colors.velvetRose.copy(alpha = 0f)), center = Offset(size.width * (0.9f - 0.5f * d), size.height * 0.55f), radius = size.width * 0.7f),
-                    radius = size.width * 0.7f,
-                    center = Offset(size.width * (0.9f - 0.5f * d), size.height * 0.55f),
-                )
+                drawCircle(Brush.radialGradient(listOf(glow, glow.copy(alpha = 0f)), center = Offset(size.width * 0.3f, size.height * 0.12f), radius = size.width * 0.8f), radius = size.width * 0.8f, center = Offset(size.width * 0.3f, size.height * 0.12f))
+                drawCircle(Brush.radialGradient(listOf(rose.copy(alpha = 0.08f), rose.copy(alpha = 0f)), center = Offset(size.width * 0.85f, size.height * 0.6f), radius = size.width * 0.7f), radius = size.width * 0.7f, center = Offset(size.width * 0.85f, size.height * 0.6f))
             }
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 18.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(56.dp))
+            Spacer(Modifier.height(36.dp))
             if (incognito) {
                 Icon(Icons.Rounded.VisibilityOff, null, tint = accent, modifier = Modifier.size(44.dp))
                 Spacer(Modifier.height(10.dp))
@@ -117,7 +125,7 @@ internal fun StartPage(
                 )
                 Text("BROWSER", style = MaterialTheme.typography.labelMedium, color = colors.inkMuted, letterSpacing = 6.sp)
             }
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(22.dp))
 
             // Search pill (focuses the real address bar)
             Row(
@@ -127,7 +135,7 @@ internal fun StartPage(
                     .clip(RoundedCornerShape(27.dp))
                     .background(colors.surfaceCard)
                     .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(27.dp))
-                    .clickable(onClick = onSearchTap)
+                    .clickable(onClick = actions.onSearchTap)
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -135,64 +143,102 @@ internal fun StartPage(
                 Spacer(Modifier.width(12.dp))
                 Text("Search or type a web address", color = colors.inkMuted, style = MaterialTheme.typography.bodyLarge)
             }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.Shield, null, tint = colors.statusSuccess, modifier = Modifier.size(14.dp))
-                Text(
-                    if (blockedAdsRules > 0) "Ad and tracker blocking on" else "Ad blocking off",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkMuted,
-                )
-            }
 
-            Spacer(Modifier.height(28.dp))
+            // Shortcuts: one compact row that scrolls sideways.
             if (library.shortcuts.isNotEmpty()) {
-                SectionLabel("Shortcuts")
-                Spacer(Modifier.height(10.dp))
-                library.shortcuts.chunked(4).forEach { row ->
-                    Row(Modifier.fillMaxWidth()) {
-                        row.forEach { s ->
-                            ShortcutTile(
-                                s,
-                                editing = editing == s.url,
-                                onClick = { if (editing != null) editing = null else onOpen(s.url) },
-                                onLongClick = { editing = s.url },
-                                onRemove = { onRemoveShortcut(s.url); editing = null },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    library.shortcuts.forEach { s ->
+                        ShortcutTile(
+                            s,
+                            editing = editing == s.url,
+                            onClick = { if (editing != null) editing = null else actions.onOpen(s.url) },
+                            onLongClick = { editing = s.url },
+                            onRemove = { actions.onRemoveShortcut(s.url); editing = null },
+                            modifier = Modifier.width(72.dp),
+                        )
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
-                Text(
-                    "Long-press a shortcut to remove it. Add one from any page with Menu › Add to start page.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.alpha(0.8f),
-                )
             }
 
-            if (!incognito && library.history.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp))
-                SectionLabel("Recent")
-                Spacer(Modifier.height(6.dp))
-                library.history.distinctBy { it.url }.take(5).forEach { h ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(h.url) }.padding(horizontal = 6.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.History, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(h.title.ifBlank { h.url }, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(UrlResolver.hostOf(h.url).orEmpty(), color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            Spacer(Modifier.height(14.dp))
+            MonitorCard(monitor, blockedAdsRules > 0, accent, actions)
+
+            val unread = remember(readLater) { readLater.filter { !it.read } }
+            if (!incognito && unread.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SectionLabel("Read later · ${unread.size} unread") }
+                    Text(
+                        "All", color = accent, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = actions.onAllReadLater).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                unread.take(3).forEach { r ->
+                    key(r.url) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { actions.onOpenReadLater(r) }.padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LetterTile(r.host.ifBlank { r.title }, size = 32)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(r.title, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(r.host + if (r.archive != null) " · offline copy" else "", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                         }
                     }
                 }
+            }
+
+            if (!incognito && recents.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SectionLabel("Recent") }
+                    Text(
+                        "All history", color = accent, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = actions.onOpenHistory).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                recents.forEach { h -> key(h.url) { RecentRow(h.url, h.title, actions) } }
             }
             Spacer(Modifier.height(80.dp))
+        }
+    }
+}
+
+@Composable
+private fun RecentRow(url: String, title: String, actions: StartPageActions) {
+    val colors = KaivoTheme.colors
+    var menu by remember { mutableStateOf(false) }
+    val host = UrlResolver.hostOf(url).orEmpty()
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = { actions.onOpen(url) }, onLongClick = { menu = true })
+                .padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LetterTile(host.ifBlank { title }, size = 32)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title.ifBlank { url }, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(host, color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            }
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable { actions.onRemoveRecent(url) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Close, "Remove from recent", tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+            }
+        }
+        DropdownMenu(menu, { menu = false }, modifier = Modifier.background(colors.surfaceElevated)) {
+            MenuItem("Open", Icons.Rounded.History) { menu = false; actions.onOpen(url) }
+            MenuItem("Open in new tab", Icons.Rounded.Add) { menu = false; actions.onOpenInNewTab(url) }
+            MenuItem("Copy link", Icons.Rounded.Link) { menu = false; actions.onCopy(url) }
+            MenuItem("Remove from history", Icons.Rounded.Delete) { menu = false; actions.onRemoveRecent(url) }
         }
     }
 }
@@ -216,7 +262,7 @@ private fun ShortcutTile(item: Bookmark, editing: Boolean, onClick: () -> Unit, 
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box {
-            LetterTile(item.title.ifBlank { UrlResolver.hostOf(item.url).orEmpty() }, size = 52)
+            LetterTile(item.title.ifBlank { UrlResolver.hostOf(item.url).orEmpty() }, size = 46)
             if (editing) {
                 Box(
                     Modifier.align(Alignment.TopEnd).size(22.dp).clip(RoundedCornerShape(11.dp)).background(colors.statusError).clickable(onClick = onRemove),

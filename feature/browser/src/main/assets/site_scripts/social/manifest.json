@@ -1,94 +1,58 @@
 {
   "manifest_version": 3,
   "name": "Kaivo Social Downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Download whole profiles or single posts from X, Instagram and Reddit, one by one with live progress.",
   "author": "Gorachand22",
-  "action": {
-    "default_icon": "icons/icon_32.png",
-    "default_popup": "popup.html"
-  },
-  "background": {
-    "service_worker": "background.js"
-  },
   "content_scripts": [
     {
-      "all_frames": false,
-      "css": [
-        "css/fonts.css",
-        "css/styles.css"
+      "matches": [
+        "*://*.instagram.com/*"
       ],
       "js": [
         "content_scripts/instagram.js"
       ],
-      "matches": [
-        "*://*.instagram.com/*"
+      "css": [
+        "css/styles.css"
       ],
       "run_at": "document_idle"
     },
     {
-      "all_frames": false,
-      "css": [
-        "css/fonts.css",
-        "css/styles.css"
-      ],
-      "js": [
-        "content_scripts/twitter.js"
-      ],
       "matches": [
         "*://*.x.com/*",
         "*://*.twitter.com/*"
       ],
+      "js": [
+        "content_scripts/twitter.js"
+      ],
+      "css": [
+        "css/styles.css"
+      ],
       "run_at": "document_idle"
     },
     {
-      "all_frames": false,
-      "css": [
-        "css/fonts.css",
-        "css/styles.css"
+      "matches": [
+        "*://*.reddit.com/*"
       ],
       "js": [
         "content_scripts/reddit.js"
       ],
-      "matches": [
-        "*://*.reddit.com/*"
+      "css": [
+        "css/styles.css"
       ],
       "run_at": "document_idle"
     },
     {
-      "all_frames": false,
-      "css": [
-        "css/fonts.css",
-        "css/styles.css"
+      "matches": [
+        "*://*.x-tg.tube/*"
       ],
       "js": [
         "content_scripts/xtg.js"
       ],
-      "matches": [
-        "*://*.x-tg.tube/*"
+      "css": [
+        "css/styles.css"
       ],
       "run_at": "document_idle"
     }
-  ],
-  "host_permissions": [
-    "*://*.instagram.com/*",
-    "*://*.x.com/*",
-    "*://*.twitter.com/*",
-    "*://*.reddit.com/*",
-    "*://*.x-tg.tube/*"
-  ],
-  "permissions": [
-    "declarativeContent",
-    "downloads",
-    "scripting",
-    "storage",
-    "tabs",
-    "offscreen"
-  ],
-  "icons": {
-    "16": "icons/icon_16.png",
-    "32": "icons/icon_32.png",
-    "48": "icons/icon_48.png",
-    "128": "icons/icon_128.png"
-  }
+  ]
 }

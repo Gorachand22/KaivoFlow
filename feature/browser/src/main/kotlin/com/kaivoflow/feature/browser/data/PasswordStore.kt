@@ -48,6 +48,33 @@ class PasswordStore @Inject constructor(@ApplicationContext context: Context) {
         LoginVault.save(it, host, username, password, System.currentTimeMillis()) { UUID.randomUUID().toString() }
     }
 
+    /** Adds a login with its two-step key (when one was typed). */
+    fun add(host: String, username: String, password: String, totp: String) {
+        save(host, username, password)
+        if (totp.isNotBlank()) {
+            val h = SiteRules.normalize(host)
+            change { list -> list.map { if (it.host == h && it.username == username) it.copy(totp = totp.trim()) else it } }
+        }
+    }
+
+    /**
+     * Looks each password up in Have I Been Pwned's breach list. Only the first five characters of each SHA-1 hash
+     * are sent (k-anonymity); the comparison happens here. Returns login id → number of breaches (0 = not found).
+     * Blocking: call on an IO thread.
+     */
+    fun checkLeaks(logins: List<SavedLogin>): Map<String, Int> {
+        val byPrefix = logins.filter { it.password.isNotEmpty() }.groupBy { com.kaivoflow.core.browser.PasswordBreach.prefix(it.password) }
+        val out = HashMap<String, Int>()
+        for ((prefix, group) in byPrefix) {
+            val body = runCatching {
+                val req = okhttp3.Request.Builder().url(com.kaivoflow.core.browser.PasswordBreach.RANGE_URL + prefix).header("Add-Padding", "true").build()
+                com.kaivoflow.feature.browser.download.Http.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+            }.getOrNull() ?: continue
+            group.forEach { out[it.id] = com.kaivoflow.core.browser.PasswordBreach.count(it.password, body) }
+        }
+        return out
+    }
+
     fun update(login: SavedLogin) = change { list -> list.map { if (it.id == login.id) login.copy(host = SiteRules.normalize(login.host), updatedAt = System.currentTimeMillis()) else it } }
     fun delete(id: String) = change { list -> list.filterNot { it.id == id } }
     fun markUsed(id: String) = change { LoginVault.markUsed(it, id, System.currentTimeMillis()) }
@@ -60,7 +87,11 @@ class PasswordStore @Inject constructor(@ApplicationContext context: Context) {
         change { list ->
             rows.fold(list) { acc, r ->
                 val host = UrlResolver.hostOf(r.url) ?: SiteRules.normalize(r.url)
-                if (host.isBlank()) acc else { count++; LoginVault.save(acc, host, r.username, r.password, System.currentTimeMillis()) { UUID.randomUUID().toString() } }
+                if (host.isBlank()) acc else {
+                    count++
+                    val saved = LoginVault.save(acc, host, r.username, r.password, System.currentTimeMillis()) { UUID.randomUUID().toString() }
+                    if (r.totp.isEmpty()) saved else saved.map { if (it.host == host && it.username == r.username) it.copy(totp = r.totp) else it }
+                }
             }
         }
         return count

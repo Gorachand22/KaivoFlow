@@ -1,11 +1,13 @@
 package com.kaivoflow.feature.browser.ui
 
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.VerticalSplit
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Search
@@ -36,6 +37,9 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CopyAll
 import androidx.compose.material.icons.rounded.DarkMode
@@ -68,10 +72,7 @@ import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.FiberManualRecord
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -131,13 +132,13 @@ internal class MenuActions(
     val grabFiles: () -> Unit,
     val grabber: () -> Unit,
     val reader: () -> Unit,
-    val readAloud: () -> Unit,
+    val scriptsTile: () -> Unit,
     val savePage: () -> Unit,
+    val readLater: () -> Unit = {},
     val savedPages: () -> Unit,
     val bookmarkAll: () -> Unit,
     val clipboardLinks: () -> Unit,
     val addToHome: () -> Unit,
-    val userScripts: () -> Unit,
     val systemDownloads: () -> Unit,
 )
 
@@ -154,13 +155,16 @@ internal class MenuExtras(
     val importCookies: () -> Unit,
     val backgroundPlayOn: Boolean,
     val devTools: () -> Unit = {},
-    val automation: () -> Unit = {},
-    val scripts: () -> Unit = {},
-    val record: () -> Unit = {},
-    val recordings: () -> Unit = {},
     val scriptAction: () -> Unit = {},
     val scriptsHere: Int = 0,
     val floating: () -> Unit = {},
+    val plugins: () -> Unit = {},
+    val bear: () -> Unit = {},
+    val hawk: () -> Unit = {},
+    val commands: () -> Unit = {},
+    val watches: () -> Unit = {},
+    val split: () -> Unit = {},
+    val watchCount: Int = 0,
 )
 
 @Composable
@@ -221,7 +225,7 @@ internal fun MenuSheetContent(
             Tile(Icons.Rounded.BlurOn, "Media mask", actions.toggleMask, highlight = maskOn),
             Tile(Icons.AutoMirrored.Rounded.MenuBook, "Reader", actions.reader, enabled = web),
             Tile(Icons.Rounded.Radar, "Grab files", actions.grabFiles, enabled = web),
-            Tile(Icons.Rounded.RecordVoiceOver, "Read aloud", actions.readAloud, enabled = web),
+            Tile(Icons.Rounded.Code, "Scripts", actions.scriptsTile),
         ) + listOfNotNull(
             extras?.let { Tile(Icons.Rounded.Shield, "This site", it.siteSettings, enabled = web) },
             extras?.let { Tile(Icons.Rounded.Key, "Passwords", it.passwords) },
@@ -229,6 +233,12 @@ internal fun MenuSheetContent(
             extras?.let { Tile(Icons.Rounded.Layers, "Float window", it.floating, enabled = web) },
             extras?.let { Tile(Icons.Rounded.QrCodeScanner, "Scan QR", it.scanQr) },
             extras?.let { Tile(Icons.Rounded.Code, "Dev tools", it.devTools, enabled = web) },
+            extras?.let { Tile(Icons.Rounded.Pets, "Bear 🐻", it.bear, enabled = web) },
+            extras?.let { Tile(Icons.Rounded.FiberManualRecord, "Hawk 🦅", it.hawk, enabled = web) },
+            extras?.let { Tile(Icons.Rounded.Extension, "Plugins", it.plugins) },
+            extras?.let { Tile(Icons.Rounded.Search, "Commands", it.commands) },
+            extras?.let { Tile(Icons.Rounded.NotificationsActive, if (it.watchCount > 0) "Watching ${it.watchCount}" else "Page monitor", it.watches) },
+            extras?.let { Tile(Icons.Rounded.VerticalSplit, "Split screen", it.split, enabled = web) },
         )
         tiles.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,13 +247,9 @@ internal fun MenuSheetContent(
             Spacer(Modifier.height(8.dp))
         }
 
-        if (extras != null) {
+        if (extras != null && extras.scriptsHere > 0) {
             SectionDivider("Automation")
-            ActionRow(Icons.Rounded.SmartToy, "Automation hub", extras.automation, subtitle = "Site scripts and recorded automations")
-            if (extras.scriptsHere > 0) ActionRow(Icons.Rounded.PlayCircle, "Run this site's script", extras.scriptAction, subtitle = "${extras.scriptsHere} script(s) active on this page", tint = colors.royalGold)
-            ActionRow(Icons.Rounded.Code, "Site scripts", extras.scripts, subtitle = "Downloaders and tools that run on matching sites")
-            ActionRow(Icons.Rounded.FiberManualRecord, "Record an automation", extras.record, subtitle = "Every tap and text becomes a step you can replay", tint = colors.velvetRose)
-            ActionRow(Icons.Rounded.Replay, "Recordings & schedules", extras.recordings)
+            ActionRow(Icons.Rounded.PlayCircle, "Run this site's script", extras.scriptAction, subtitle = "${extras.scriptsHere} running on this page", tint = colors.royalGold)
         }
 
         SectionDivider("Protection & capture")
@@ -270,6 +276,7 @@ internal fun MenuSheetContent(
             ActionRow(Icons.Rounded.Code, "View page source", actions.viewSource)
         }
         if (web) {
+            ActionRow(Icons.Rounded.AutoStories, "Read later (keeps an offline copy)", actions.readLater)
             ActionRow(Icons.Rounded.SaveAlt, "Save page for offline", actions.savePage)
             ActionRow(Icons.Rounded.AddToHomeScreen, "Add to home screen", actions.addToHome)
         }
@@ -291,7 +298,6 @@ internal fun MenuSheetContent(
         ActionRow(Icons.Rounded.CopyAll, "Copy all tab links", actions.copyAllLinks)
         ActionRow(Icons.Rounded.ContentPaste, "Open links from clipboard", actions.clipboardLinks)
         ActionRow(Icons.Rounded.BookmarkAdd, "Bookmark all tabs", actions.bookmarkAll)
-        ActionRow(Icons.Rounded.Code, "User scripts", actions.userScripts)
         ActionRow(Icons.Rounded.DownloadForOffline, "System downloads app", actions.systemDownloads)
         ActionRow(Icons.Rounded.DeleteSweep, "Clear browsing data", actions.clearData)
 
@@ -339,6 +345,3 @@ internal fun SectionDivider(label: String) {
     }
 }
 
-@Suppress("unused")
-@Composable
-private fun Dot() = Box(Modifier.size(4.dp).background(KaivoTheme.colors.inkMuted, RoundedCornerShape(2.dp)))

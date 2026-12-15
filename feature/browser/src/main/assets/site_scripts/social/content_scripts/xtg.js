@@ -291,7 +291,7 @@
         overlay.style.cssText = [
             'position: fixed',
             'inset: 0',
-            'background: rgba(0, 0, 0, 0.82)',
+            'background: rgba(9, 8, 14, 0.82)',
             'backdrop-filter: blur(12px)',
             '-webkit-backdrop-filter: blur(12px)',
             'z-index: 2147483647',
@@ -299,12 +299,12 @@
             'align-items: center',
             'justify-content: center',
             'padding: 16px',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
         ].join(';');
 
         overlay.innerHTML = `
-            <div style="width:420px;max-width:100%;background:#141414;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:26px;box-shadow:0 24px 60px rgba(0,0,0,0.9);color:#f5f5f5;box-sizing:border-box;text-align:center;">
-                <div style="width:54px;height:54px;border-radius:14px;background:linear-gradient(45deg, #00ba7c 0%, #00915f 100%);margin:0 auto 16px auto;display:flex;align-items:center;justify-content:center;box-shadow:0 0 20px rgba(0,186,124,0.4);">
+            <div style="width:420px;max-width:100%;background:#141414;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:26px;box-shadow:0 24px 60px rgba(9,8,14,0.9);color:#f5f5f5;box-sizing:border-box;text-align:center;">
+                <div style="width:54px;height:54px;border-radius:14px;background:linear-gradient(45deg, #3EE0A5 0%, #00915f 100%);margin:0 auto 16px auto;display:flex;align-items:center;justify-content:center;box-shadow:0 0 20px rgba(62,224,165,0.4);">
                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                         <polyline points="7 10 12 15 17 10"></polyline>
@@ -312,21 +312,21 @@
                     </svg>
                 </div>
                 <div style="font-size:18px;font-weight:800;margin-bottom:8px;color:#fff;">
-                    Neat Download Manager Required
+                    Download engine not ready
                 </div>
-                <div style="font-size:13px;color:#a8a8a8;line-height:1.5;margin-bottom:20px;">
-                    Please open <strong style="color:#00ba7c;">Neat Download Manager</strong> on your PC to enable high-speed accelerated downloads.<br/>
+                <div style="font-size:13px;color:#B4AEC8;line-height:1.5;margin-bottom:20px;">
+                    The KaivoFlow download engine isn't ready yet. Try again in a moment.<br/>
                     Once opened, click below or wait a moment.
                 </div>
-                <div id="ss_xtg_neat_checking_text" style="font-size:11px;color:#8e8e8e;margin-bottom:16px;display:flex;align-items:center;justify-content:center;gap:6px;">
-                    <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#00ba7c;animation:ss_xtg_pulse 1.2s infinite;"></span>
-                    <span>Auto-detecting NeatDM...</span>
+                <div id="ss_xtg_neat_checking_text" style="font-size:11px;color:#B4AEC8;margin-bottom:16px;display:flex;align-items:center;justify-content:center;gap:6px;">
+                    <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#3EE0A5;animation:ss_xtg_pulse 1.2s infinite;"></span>
+                    <span>Checking the download engine…</span>
                 </div>
                 <div style="display:flex;gap:10px;">
                     <button id="ss_xtg_neat_cancel_btn" style="flex:1;height:42px;border-radius:999px;background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:13px;font-weight:700;cursor:pointer;">
                         Cancel
                     </button>
-                    <button id="ss_xtg_neat_retry_btn" style="flex:1.5;height:42px;border-radius:999px;background:linear-gradient(45deg, #00ba7c 0%, #00915f 100%);color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 4px 14px rgba(0,186,124,0.4);">
+                    <button id="ss_xtg_neat_retry_btn" style="flex:1.5;height:42px;border-radius:999px;background:linear-gradient(45deg, #3EE0A5 0%, #00915f 100%);color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 4px 14px rgba(62,224,165,0.4);">
                         Check Again & Continue
                     </button>
                 </div>
@@ -398,27 +398,27 @@
             hudEl.progWrap.style.display = 'block';
             if (hudEl.fileLbl) hudEl.fileLbl.textContent = filename;
             if (hudEl.itemLabel) hudEl.itemLabel.textContent = itemLabelText;
-            if (hudEl.bytesLbl) hudEl.bytesLbl.textContent = totalBytes > 0 ? xtgFormatBytes(totalBytes) : 'NeatDM';
-            if (hudEl.speedLbl) hudEl.speedLbl.textContent = 'NeatDM Engine';
+            if (hudEl.bytesLbl) hudEl.bytesLbl.textContent = totalBytes > 0 ? xtgFormatBytes(totalBytes) : 'KaivoFlow';
+            if (hudEl.speedLbl) hudEl.speedLbl.textContent = 'KaivoFlow engine';
             if (hudEl.connsBadge) {
-                hudEl.connsBadge.textContent = '🚀 NeatDM';
-                hudEl.connsBadge.style.color = '#00ba7c';
+                hudEl.connsBadge.textContent = 'Multi-part';
+                hudEl.connsBadge.style.color = '#3EE0A5';
             }
         }
 
         if (pacingMode === 'manual') {
             // Step-by-Step: Wait until user clicks [ Next >> ] when NeatDM completes
             if (hudEl) {
-                if (hudEl.status) hudEl.status.textContent = 'Sent to NeatDM • Click [ Next >> ] when done';
+                if (hudEl.status) hudEl.status.textContent = 'Added to downloads • Tap Next when done';
                 if (hudEl.badge) {
-                    hudEl.badge.textContent = 'IN NEATDM';
-                    hudEl.badge.style.color = '#00ba7c';
-                    hudEl.badge.style.borderColor = '#00ba7c';
+                    hudEl.badge.textContent = 'DOWNLOADING';
+                    hudEl.badge.style.color = '#3EE0A5';
+                    hudEl.badge.style.borderColor = '#3EE0A5';
                 }
                 if (hudEl.pctLbl) hudEl.pctLbl.textContent = 'Click Next >>';
                 if (hudEl.progFill) {
                     hudEl.progFill.style.width = '100%';
-                    hudEl.progFill.style.background = '#00ba7c';
+                    hudEl.progFill.style.background = '#3EE0A5';
                 }
             }
 
@@ -426,8 +426,8 @@
                 while (xtgIsPaused && !xtgIsStopped) {
                     if (hudEl && hudEl.badge) {
                         hudEl.badge.textContent = 'PAUSED';
-                        hudEl.badge.style.color = '#f59e0b';
-                        hudEl.badge.style.borderColor = '#f59e0b';
+                        hudEl.badge.style.color = '#FFBE55';
+                        hudEl.badge.style.borderColor = '#FFBE55';
                     }
                     await new Promise(function (r) { setTimeout(r, 200); });
                 }
@@ -443,8 +443,8 @@
                 while (xtgIsPaused && !xtgIsStopped) {
                     if (hudEl && hudEl.badge) {
                         hudEl.badge.textContent = 'PAUSED';
-                        hudEl.badge.style.color = '#f59e0b';
-                        hudEl.badge.style.borderColor = '#f59e0b';
+                        hudEl.badge.style.color = '#FFBE55';
+                        hudEl.badge.style.borderColor = '#FFBE55';
                     }
                     await new Promise(function (r) { setTimeout(r, 200); });
                 }
@@ -452,16 +452,16 @@
 
                 var pct = Math.round(((totalSteps - s) / totalSteps) * 100);
                 if (hudEl) {
-                    if (hudEl.status) hudEl.status.textContent = 'Downloading in NeatDM';
+                    if (hudEl.status) hudEl.status.textContent = 'Downloading in KaivoFlow';
                     if (hudEl.badge) {
-                        hudEl.badge.textContent = 'IN NEATDM';
-                        hudEl.badge.style.color = '#00ba7c';
-                        hudEl.badge.style.borderColor = '#00ba7c';
+                        hudEl.badge.textContent = 'DOWNLOADING';
+                        hudEl.badge.style.color = '#3EE0A5';
+                        hudEl.badge.style.borderColor = '#3EE0A5';
                     }
                     if (hudEl.pctLbl) hudEl.pctLbl.textContent = s > 0 ? `Next in ${s}s` : 'Next';
                     if (hudEl.progFill) {
                         hudEl.progFill.style.width = pct + '%';
-                        hudEl.progFill.style.background = 'linear-gradient(90deg, #00ba7c, #38bdf8)';
+                        hudEl.progFill.style.background = 'linear-gradient(90deg, #3EE0A5, #F3C677)';
                     }
                 }
 
@@ -475,22 +475,41 @@
         xtgSkipToNextRequested = false;
     }
 
-    function xtgDispatchToNeat(payload) {
+    /**
+     * Hands one file to KaivoFlow's download engine. With [hudEl] (batch runs) it waits until the file is saved and
+     * shows the engine's live progress, so files go one after another; without it (single buttons) it returns as
+     * soon as the engine has the file.
+     */
+    function xtgDispatchToNeat(payload, hudEl) {
         return new Promise(function (resolve, reject) {
             var port = xtgGetPort();
             if (!port) return reject(new Error('Extension port unavailable'));
             var settled = false;
+            var waitForFinish = !!hudEl;
 
             function onMsg(msg) {
                 if (!msg || settled) return;
-                if (msg.type === 'COMPLETE' && msg.filename === payload.filename) {
+                if (msg.filename && msg.filename !== payload.filename) return;
+                if (msg.type === 'PROGRESS' && waitForFinish) {
+                    if (xtgIsStopped) { try { port.postMessage({ action: 'CANCEL_DOWNLOAD', filename: payload.filename }); } catch (e) {} return; }
+                    if (hudEl.progWrap) hudEl.progWrap.style.display = 'block';
+                    if (hudEl.fileLbl) hudEl.fileLbl.textContent = payload.filename;
+                    if (hudEl.progFill) hudEl.progFill.style.width = Math.min(100, msg.percent || 0) + '%';
+                    if (hudEl.pctLbl) hudEl.pctLbl.textContent = Math.round(msg.percent || 0) + '%';
+                    if (hudEl.bytesLbl) hudEl.bytesLbl.textContent = xtgFormatBytes(msg.bytesReceived || 0) + ' / ' + xtgFormatBytes(msg.totalBytes || 0);
+                    if (hudEl.speedLbl) hudEl.speedLbl.textContent = xtgFormatBytes(msg.speed || 0) + '/s';
+                } else if (msg.type === 'CANCELED') {
+                    settled = true;
+                    try { port.onMessage.removeListener(onMsg); } catch (e) {}
+                    resolve({ skipped: true });
+                } else if (msg.type === 'COMPLETE' && msg.filename === payload.filename) {
                     settled = true;
                     try { port.onMessage.removeListener(onMsg); } catch (e) {}
                     resolve({ success: true, engine: 'neat' });
                 } else if (msg.type === 'ERROR' && msg.filename === payload.filename) {
                     settled = true;
                     try { port.onMessage.removeListener(onMsg); } catch (e) {}
-                    reject(new Error(msg.error || 'NeatDM error'));
+                    reject(new Error(msg.error || 'Download error'));
                 }
             }
 
@@ -514,7 +533,7 @@
                 return reject(err);
             }
 
-            setTimeout(function () {
+            if (!waitForFinish) setTimeout(function () {
                 if (!settled) {
                     settled = true;
                     try { port.onMessage.removeListener(onMsg); } catch (e) {}
@@ -522,285 +541,6 @@
                 }
             }, 1200);
         });
-    }
-
-    async function xtgDownloadFileDirect(url, filename, folder, onProgress, retryCount) {
-        retryCount = retryCount || 0;
-        try {
-            return await new Promise(function (resolve, reject) {
-                var port = xtgGetPort();
-                if (!port) {
-                    return reject(new Error('Extension context invalidated. Please refresh the page (F5).'));
-                }
-
-                var settled = false;
-                var isSkipTriggered = false;
-                var timeoutTimer = null;
-
-                var resetTimeout = function () {
-                    if (timeoutTimer) clearTimeout(timeoutTimer);
-                    timeoutTimer = setTimeout(function () {
-                        if (settled) return;
-                        cleanup();
-                        reject(new Error('Download timed out after 60s inactivity'));
-                    }, 60000);
-                };
-
-                function cleanup() {
-                    settled = true;
-                    if (timeoutTimer) {
-                        clearTimeout(timeoutTimer);
-                        timeoutTimer = null;
-                    }
-                    xtgActiveDownloadSkip = null;
-                    try { port.onMessage.removeListener(messageHandler); } catch (e) {}
-                    try { port.onDisconnect.removeListener(disconnectHandler); } catch (e) {}
-                }
-
-                var disconnectHandler = function () {
-                    if (settled) return;
-                    cleanup();
-                    reject(new Error('Extension context disconnected. Please refresh (F5).'));
-                };
-
-                xtgActiveDownloadSkip = function () {
-                    if (settled) return;
-                    isSkipTriggered = true;
-                    try {
-                        port.postMessage({
-                            action: 'CANCEL_DOWNLOAD',
-                            filename: filename
-                        });
-                    } catch (e) {}
-                    cleanup();
-                    resolve({ skipped: true, filename: filename });
-                };
-
-                function messageHandler(msg) {
-                    if (!msg || settled) return;
-
-                    if (msg.type === 'PROGRESS') {
-                        resetTimeout();
-                        if (typeof onProgress === 'function') {
-                            onProgress({
-                                bytesReceived: msg.bytesReceived || 0,
-                                totalBytes: msg.totalBytes || 0,
-                                speed: msg.speed || 0,
-                                percent: msg.percent || 0,
-                                filename: filename
-                            });
-                        }
-                    } else if (msg.type === 'COMPLETE') {
-                        cleanup();
-                        resolve({ success: true, filename: filename, totalBytes: msg.totalBytes });
-                    } else if (msg.type === 'CANCELED') {
-                        cleanup();
-                        resolve({ skipped: true, filename: filename });
-                    } else if (msg.type === 'ERROR') {
-                        cleanup();
-                        if (isSkipTriggered) {
-                            resolve({ skipped: true, filename: filename });
-                        } else {
-                            reject(new Error(msg.error || 'Download failed'));
-                        }
-                    }
-                }
-
-                resetTimeout();
-                try { port.onDisconnect.addListener(disconnectHandler); } catch (e) {}
-                port.onMessage.addListener(messageHandler);
-
-                try {
-                    port.postMessage({
-                        action: 'DOWNLOAD_FILE',
-                        url: url,
-                        filename: filename,
-                        folder: folder || ''
-                    });
-                } catch (err) {
-                    cleanup();
-                    reject(err);
-                }
-            });
-        } catch (err) {
-            if (err && (err.isSkipped || err.message === 'SKIPPED_BY_USER')) {
-                throw err;
-            }
-            if (retryCount < 2) {
-                console.warn('[Kaivo XTG] Retrying download for ' + filename + ' (' + (retryCount + 1) + '/2)...');
-                xtgDownloadPort = null;
-                await new Promise(function (r) { setTimeout(r, 1200 * (retryCount + 1)); });
-                return xtgDownloadFileDirect(url, filename, folder, onProgress, retryCount + 1);
-            }
-            throw err;
-        }
-    }
-
-    // ─────────────────────────────────────────────────
-    // SECTION 4: MULTI-CONNECTION PARALLEL CHUNK DOWNLOADER
-    // (Neat Download Manager style - Rocket Speed + In-Stream Pause)
-    // ─────────────────────────────────────────────────
-
-    async function xtgDownloadTurboFile(url, filename, folder, connections, onProgress) {
-        connections = connections || xtgGetSavedConnections();
-
-        // If 1 connection selected, use standard direct stream
-        if (connections <= 1) {
-            return xtgDownloadFileDirect(url, filename, folder, onProgress);
-        }
-
-        // Step 1: Probe server with Range: bytes=0-0 to verify 206 Partial Content and get total size
-        var totalBytes = 0;
-        var supportsRange = false;
-        var abortCtrl = new AbortController();
-        var isSkipTriggered = false;
-
-        xtgActiveDownloadSkip = function () {
-            isSkipTriggered = true;
-            try { abortCtrl.abort(); } catch (e) {}
-        };
-
-        try {
-            var probeRes = await fetch(url, {
-                headers: { 'Range': 'bytes=0-0' },
-                signal: abortCtrl.signal
-            });
-            if (probeRes.status === 206) {
-                supportsRange = true;
-                var cr = probeRes.headers.get('content-range');
-                if (cr) {
-                    var m = cr.match(/\/(\d+)/);
-                    if (m && m[1]) totalBytes = parseInt(m[1], 10);
-                }
-            }
-        } catch (e) {
-            if (isSkipTriggered) return { skipped: true, filename: filename };
-        }
-
-        // If server does not support Range chunks, fallback to single stream
-        if (!supportsRange || totalBytes <= 0) {
-            console.warn('[Kaivo XTG] Server does not support Range chunks, falling back to 1-connection stream');
-            return xtgDownloadFileDirect(url, filename, folder, onProgress);
-        }
-
-        // Step 2: Calculate chunk byte ranges
-        var numChunks = Math.min(connections, Math.max(1, Math.floor(totalBytes / (256 * 1024))));
-        var chunkSize = Math.floor(totalBytes / numChunks);
-        var chunkBuffers = new Array(numChunks);
-        var chunkBytesReceived = new Array(numChunks).fill(0);
-
-        var lastProgressUpdate = performance.now();
-        var lastTotalReceived = 0;
-        var currentSpeed = 0;
-
-        function reportProgress(force) {
-            var now = performance.now();
-            var timeDelta = (now - lastProgressUpdate) / 1000;
-            if (!force && timeDelta < 0.2) return; // Throttle to prevent main thread choke
-
-            var totalReceived = 0;
-            for (var c = 0; c < numChunks; c++) {
-                totalReceived += chunkBytesReceived[c];
-            }
-
-            if (timeDelta > 0) {
-                currentSpeed = (totalReceived - lastTotalReceived) / timeDelta;
-                lastTotalReceived = totalReceived;
-                lastProgressUpdate = now;
-            }
-
-            var pct = totalBytes > 0 ? (totalReceived / totalBytes) * 100 : 0;
-            if (typeof onProgress === 'function') {
-                onProgress({
-                    bytesReceived: totalReceived,
-                    totalBytes: totalBytes,
-                    speed: currentSpeed,
-                    percent: pct,
-                    connections: numChunks,
-                    filename: filename
-                });
-            }
-        }
-
-        // Step 3: Launch parallel chunk connections (Neat Download Manager style)
-        var chunkPromises = [];
-        for (var i = 0; i < numChunks; i++) {
-            var start = i * chunkSize;
-            var end = (i === numChunks - 1) ? (totalBytes - 1) : (start + chunkSize - 1);
-
-            chunkPromises.push((async function (cIdx, cStart, cEnd) {
-                try {
-                    var res = await fetch(url, {
-                        headers: { 'Range': `bytes=${cStart}-${cEnd}` },
-                        signal: abortCtrl.signal
-                    });
-                    if (res.status !== 206 && res.status !== 200) {
-                        throw new Error('HTTP ' + res.status + ' on chunk ' + cIdx);
-                    }
-                    var reader = res.body.getReader();
-                    var parts = [];
-
-                    while (true) {
-                        // In-stream pause check (freezes chunk reading without disconnecting)
-                        while (xtgIsPaused && !xtgIsStopped && !isSkipTriggered) {
-                            await new Promise(function (r) { setTimeout(r, 200); });
-                        }
-                        if (xtgIsStopped || isSkipTriggered) {
-                            try { reader.cancel(); } catch (e) {}
-                            break;
-                        }
-
-                        var chunkRead = await reader.read();
-                        if (chunkRead.done) break;
-
-                        parts.push(chunkRead.value);
-                        chunkBytesReceived[cIdx] += chunkRead.value.length;
-                        reportProgress(false);
-                    }
-
-                    // Native Blob wrap for this chunk (Zero CPU copy overhead)
-                    chunkBuffers[cIdx] = new Blob(parts);
-                    parts = null;
-                } catch (err) {
-                    if (isSkipTriggered) throw { isSkipped: true };
-                    throw err;
-                }
-            })(i, start, end));
-        }
-
-        try {
-            await Promise.all(chunkPromises);
-        } catch (err) {
-            if (isSkipTriggered || (err && err.isSkipped)) {
-                return { skipped: true, filename: filename };
-            }
-            throw err;
-        }
-
-        reportProgress(true);
-
-        // Step 4: Assemble chunks into final Blob (takes ~10ms in RAM)
-        var finalBlob = new Blob(chunkBuffers, { type: 'video/mp4' });
-        chunkBuffers = null; // Free chunk references immediately
-
-        var blobUrl = URL.createObjectURL(finalBlob);
-
-        // Step 5: Save assembled blob to disk via Chrome Downloads API
-        try {
-            var saveResult = await xtgDownloadFileDirect(
-                blobUrl,
-                filename,
-                folder,
-                function () {
-                    reportProgress(true);
-                }
-            );
-            URL.revokeObjectURL(blobUrl);
-            return saveResult;
-        } catch (err) {
-            URL.revokeObjectURL(blobUrl);
-            throw err;
-        }
     }
 
     // ─────────────────────────────────────────────────
@@ -821,14 +561,14 @@
             'right: 24px',
             'z-index: 2147483647',
             'width: 360px',
-            'background: rgba(18, 18, 18, 0.95)',
+            'background: rgba(18, 16, 28, 0.95)',
             'backdrop-filter: blur(16px)',
             '-webkit-backdrop-filter: blur(16px)',
             'border: 1px solid rgba(255, 255, 255, 0.15)',
-            'box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8), 0 0 25px rgba(225, 48, 108, 0.25)',
+            'box-shadow: 0 20px 50px rgba(9, 8, 14, 0.8), 0 0 25px rgba(157, 123, 255, 0.25)',
             'border-radius: 16px',
             'padding: 16px',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
             'color: #f5f5f5',
             'box-sizing: border-box',
             'transition: transform 0.2s ease, opacity 0.2s ease'
@@ -838,7 +578,7 @@
             <!-- Header -->
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
                 <div style="display:flex;align-items:center;gap:10px;">
-                    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(220,39,67,0.5);">
+                    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(157,123,255,0.5);">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
                             <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
@@ -847,10 +587,10 @@
                     </div>
                     <div>
                         <div id="ss_xtg_status" style="font-size:13px;font-weight:800;letter-spacing:0.3px;color:#fff;">Kaivo • X-TG</div>
-                        <div id="ss_xtg_substatus" style="font-size:11px;color:#a8a8a8;">@${modelName} • Sequential Stream</div>
+                        <div id="ss_xtg_substatus" style="font-size:11px;color:#B4AEC8;">@${modelName} • Sequential Stream</div>
                     </div>
                 </div>
-                <div id="ss_xtg_badge" style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(225,48,108,0.2);color:#e1306c;border:1px solid rgba(225,48,108,0.3);text-transform:uppercase;letter-spacing:0.5px;">
+                <div id="ss_xtg_badge" style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(157,123,255,0.2);color:#9D7BFF;border:1px solid rgba(157,123,255,0.3);text-transform:uppercase;letter-spacing:0.5px;">
                     SCANNING
                 </div>
             </div>
@@ -858,32 +598,32 @@
             <!-- Stats Bar -->
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;background:rgba(255,255,255,0.05);border-radius:10px;padding:8px 10px;margin-bottom:12px;">
                 <div style="text-align:center;">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Scanned</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Scanned</div>
                     <div id="ss_xtg_stat_scanned" style="font-size:14px;font-weight:700;color:#fff;">0</div>
                 </div>
                 <div style="text-align:center;border-left:1px solid rgba(255,255,255,0.08);border-right:1px solid rgba(255,255,255,0.08);">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Downloaded</div>
-                    <div id="ss_xtg_stat_downloaded" style="font-size:14px;font-weight:700;color:#00ba7c;">0</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Downloaded</div>
+                    <div id="ss_xtg_stat_downloaded" style="font-size:14px;font-weight:700;color:#3EE0A5;">0</div>
                 </div>
                 <div style="text-align:center;">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Skipped</div>
-                    <div id="ss_xtg_stat_skipped" style="font-size:14px;font-weight:700;color:#f87171;">0</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Skipped</div>
+                    <div id="ss_xtg_stat_skipped" style="font-size:14px;font-weight:700;color:#FF8FA8;">0</div>
                 </div>
             </div>
 
             <!-- Active Download Card with Next & Skip Buttons -->
             <div id="ss_xtg_prog_wrap" style="display:none;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px;margin-bottom:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                    <div id="ss_xtg_item_label" style="font-size:11px;font-weight:700;color:#e1306c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;">
+                    <div id="ss_xtg_item_label" style="font-size:11px;font-weight:700;color:#9D7BFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;">
                         Item #1 • Title
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;">
                         <!-- Next Button (Fast advance) -->
-                        <button id="ss_xtg_btn_next_item" type="button" title="NeatDM finished? Click to download next video now" style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 8px;border-radius:999px;background:rgba(0,186,124,0.18);border:1px solid rgba(0,186,124,0.45);color:#00ba7c;font-size:10px;font-weight:800;cursor:pointer;outline:none;transition:all 0.15s ease;">
+                        <button id="ss_xtg_btn_next_item" type="button" title="Start the next video now" style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 8px;border-radius:999px;background:rgba(62,224,165,0.18);border:1px solid rgba(62,224,165,0.45);color:#3EE0A5;font-size:10px;font-weight:800;cursor:pointer;outline:none;transition:all 0.15s ease;">
                             Next &gt;&gt;
                         </button>
                         <!-- Red Cross Skip Button -->
-                        <button id="ss_xtg_btn_skip_item" type="button" title="Skip this item" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                        <button id="ss_xtg_btn_skip_item" type="button" title="Skip this item" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                                 <line x1="18" y1="6" x2="6" y2="18"></line>
                                 <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -892,22 +632,22 @@
                     </div>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                    <span id="ss_xtg_file_lbl" style="font-size:11px;color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;font-family:monospace;">
+                    <span id="ss_xtg_file_lbl" style="font-size:11px;color:#F8F6FC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;font-family:monospace;">
                         xtg_media.mp4
                     </span>
-                    <span id="ss_xtg_conns_badge" style="font-size:10px;font-weight:700;color:#00ba7c;background:rgba(0,186,124,0.15);padding:1px 6px;border-radius:4px;border:1px solid rgba(0,186,124,0.3);">
-                        🚀 NeatDM
+                    <span id="ss_xtg_conns_badge" style="font-size:10px;font-weight:700;color:#3EE0A5;background:rgba(62,224,165,0.15);padding:1px 6px;border-radius:4px;border:1px solid rgba(62,224,165,0.3);">
+                        Multi-part
                     </span>
                 </div>
                 <!-- Progress Track -->
                 <div style="width:100%;height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_xtg_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg, #00ba7c, #38bdf8);border-radius:999px;transition:width 0.2s ease;"></div>
+                    <div id="ss_xtg_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg, #3EE0A5, #F3C677);border-radius:999px;transition:width 0.2s ease;"></div>
                 </div>
                 <!-- Numbers -->
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8e8e8e;">
-                    <span id="ss_xtg_bytes_lbl">NeatDM</span>
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
+                    <span id="ss_xtg_bytes_lbl">KaivoFlow</span>
                     <div style="display:flex;gap:8px;">
-                        <span id="ss_xtg_speed_lbl" style="color:#00ba7c;font-weight:600;">NeatDM Engine</span>
+                        <span id="ss_xtg_speed_lbl" style="color:#3EE0A5;font-weight:600;">KaivoFlow engine</span>
                         <span id="ss_xtg_pct_lbl" style="font-weight:700;color:#fff;">0%</span>
                     </div>
                 </div>
@@ -918,7 +658,7 @@
                 <button id="ss_xtg_btn_pause" style="flex:1;height:34px;border-radius:999px;background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:12px;font-weight:700;cursor:pointer;transition:all 0.2s;">
                     Pause
                 </button>
-                <button id="ss_xtg_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
+                <button id="ss_xtg_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(255,107,139,0.18);color:#FF8FA8;border:1px solid rgba(255,107,139,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                     Stop
                 </button>
             </div>
@@ -950,13 +690,13 @@
 
         if (xtgHudElements.btnNextItem) {
             xtgHudElements.btnNextItem.onmouseenter = function () {
-                xtgHudElements.btnNextItem.style.background = '#00ba7c';
+                xtgHudElements.btnNextItem.style.background = '#3EE0A5';
                 xtgHudElements.btnNextItem.style.color = '#ffffff';
-                xtgHudElements.btnNextItem.style.boxShadow = '0 0 10px rgba(0,186,124,0.5)';
+                xtgHudElements.btnNextItem.style.boxShadow = '0 0 10px rgba(62,224,165,0.5)';
             };
             xtgHudElements.btnNextItem.onmouseleave = function () {
-                xtgHudElements.btnNextItem.style.background = 'rgba(0,186,124,0.18)';
-                xtgHudElements.btnNextItem.style.color = '#00ba7c';
+                xtgHudElements.btnNextItem.style.background = 'rgba(62,224,165,0.18)';
+                xtgHudElements.btnNextItem.style.color = '#3EE0A5';
                 xtgHudElements.btnNextItem.style.boxShadow = 'none';
             };
             xtgHudElements.btnNextItem.onclick = function (e) {
@@ -968,14 +708,14 @@
 
         if (xtgHudElements.btnSkipItem) {
             xtgHudElements.btnSkipItem.onmouseenter = function () {
-                xtgHudElements.btnSkipItem.style.background = '#ef4444';
+                xtgHudElements.btnSkipItem.style.background = '#FF6B8B';
                 xtgHudElements.btnSkipItem.style.color = '#ffffff';
                 xtgHudElements.btnSkipItem.style.transform = 'scale(1.15)';
-                xtgHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(239,68,68,0.6)';
+                xtgHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(255,107,139,0.6)';
             };
             xtgHudElements.btnSkipItem.onmouseleave = function () {
-                xtgHudElements.btnSkipItem.style.background = 'rgba(239,68,68,0.2)';
-                xtgHudElements.btnSkipItem.style.color = '#ef4444';
+                xtgHudElements.btnSkipItem.style.background = 'rgba(255,107,139,0.2)';
+                xtgHudElements.btnSkipItem.style.color = '#FF6B8B';
                 xtgHudElements.btnSkipItem.style.transform = 'scale(1)';
                 xtgHudElements.btnSkipItem.style.boxShadow = 'none';
             };
@@ -998,11 +738,11 @@
 
         if (xtgIsPaused) {
             xtgHudElements.speedLbl.textContent = 'PAUSED';
-            xtgHudElements.speedLbl.style.color = '#f59e0b';
+            xtgHudElements.speedLbl.style.color = '#FFBE55';
             if (xtgHudElements.badge) {
                 xtgHudElements.badge.textContent = 'PAUSED';
-                xtgHudElements.badge.style.color = '#f59e0b';
-                xtgHudElements.badge.style.borderColor = '#f59e0b';
+                xtgHudElements.badge.style.color = '#FFBE55';
+                xtgHudElements.badge.style.borderColor = '#FFBE55';
             }
             return;
         }
@@ -1012,20 +752,20 @@
         xtgHudElements.pctLbl.textContent = Math.round(percent) + '%';
         xtgHudElements.bytesLbl.textContent = xtgFormatBytes(bytesReceived) + ' / ' + xtgFormatBytes(totalBytes);
         xtgHudElements.speedLbl.textContent = xtgFormatSpeed(speed);
-        xtgHudElements.speedLbl.style.color = '#00ba7c';
+        xtgHudElements.speedLbl.style.color = '#3EE0A5';
         if (filename) xtgHudElements.fileLbl.textContent = filename.split('/').pop();
         if (itemLabel) xtgHudElements.itemLabel.textContent = itemLabel;
 
         if (xtgHudElements.connsBadge) {
             if (engineName === 'neat') {
-                xtgHudElements.connsBadge.textContent = '🚀 NeatDM';
-                xtgHudElements.connsBadge.style.color = '#00ba7c';
+                xtgHudElements.connsBadge.textContent = 'Multi-part';
+                xtgHudElements.connsBadge.style.color = '#3EE0A5';
             } else if (engineName === 'omni') {
-                xtgHudElements.connsBadge.textContent = `⚡ Omni Multi-Conn`;
-                xtgHudElements.connsBadge.style.color = '#38bdf8';
+                xtgHudElements.connsBadge.textContent = `Multi-part`;
+                xtgHudElements.connsBadge.style.color = '#F3C677';
             } else if (connections) {
-                xtgHudElements.connsBadge.textContent = connections > 1 ? `🚀 ${connections} Conns` : '1 Conn';
-                xtgHudElements.connsBadge.style.color = '#38bdf8';
+                xtgHudElements.connsBadge.textContent = connections > 1 ? `${connections} connections` : '1 Conn';
+                xtgHudElements.connsBadge.style.color = '#F3C677';
             }
         }
     }
@@ -1046,7 +786,7 @@
     function xtgShowSingleDownloadToast(filename, connections) {
         if (xtgHud && xtgIsRunning) return null;
 
-        var connLabel = connections > 1 ? `🚀 ${connections}x Turbo` : 'Direct';
+        var connLabel = connections > 1 ? `${connections}× faster` : 'Direct';
 
         if (!xtgSingleToast) {
             var toast = document.createElement('div');
@@ -1057,15 +797,15 @@
                 'right: 24px',
                 'z-index: 2147483647',
                 'width: 340px',
-                'background: rgba(18, 18, 18, 0.95)',
+                'background: rgba(18, 16, 28, 0.95)',
                 'backdrop-filter: blur(16px)',
                 '-webkit-backdrop-filter: blur(16px)',
                 'border: 1px solid rgba(255, 255, 255, 0.18)',
-                'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7), 0 0 20px rgba(225, 48, 108, 0.25)',
+                'box-shadow: 0 16px 40px rgba(9, 8, 14, 0.7), 0 0 20px rgba(157, 123, 255, 0.25)',
                 'border-radius: 14px',
                 'padding: 14px 16px',
-                'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                'color: #f7f9f9',
+                'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+                'color: #F8F6FC',
                 'box-sizing: border-box',
                 'transition: opacity 0.25s ease, transform 0.25s ease'
             ].join(';');
@@ -1073,16 +813,16 @@
             toast.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                     <div style="display:flex;align-items:center;gap:8px;max-width:240px;overflow:hidden;">
-                        <div style="width:22px;height:22px;border-radius:6px;background:linear-gradient(45deg,#f09433,#dc2743,#bc1888);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                        <div style="width:22px;height:22px;border-radius:6px;background:linear-gradient(45deg,#F3C677,#C99A9F,#9D7BFF);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
                             </svg>
                         </div>
-                        <span id="ss_xtg_toast_file" style="font-size:12px;font-weight:600;color:#e7e9ea;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
+                        <span id="ss_xtg_toast_file" style="font-size:12px;font-weight:600;color:#F8F6FC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;">
-                        <span id="ss_xtg_toast_conns" style="font-size:10px;font-weight:700;color:#38bdf8;background:rgba(56,189,248,0.15);padding:1px 5px;border-radius:4px;">${connLabel}</span>
-                        <button id="ss_xtg_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                        <span id="ss_xtg_toast_conns" style="font-size:10px;font-weight:700;color:#F3C677;background:rgba(56,189,248,0.15);padding:1px 5px;border-radius:4px;">${connLabel}</span>
+                        <button id="ss_xtg_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                                 <line x1="18" y1="6" x2="6" y2="18"></line>
                                 <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -1091,13 +831,13 @@
                     </div>
                 </div>
                 <div style="width:100%;height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_xtg_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#f09433,#dc2743,#bc1888);border-radius:999px;transition:width 0.15s ease;"></div>
+                    <div id="ss_xtg_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#F3C677,#C99A9F,#9D7BFF);border-radius:999px;transition:width 0.15s ease;"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8e8e8e;">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
                     <span id="ss_xtg_toast_bytes">0 MB / 0 MB</span>
                     <div style="display:flex;gap:8px;">
-                        <span id="ss_xtg_toast_speed" style="color:#00ba7c;font-weight:600;">0 MB/s</span>
-                        <span id="ss_xtg_toast_pct" style="font-weight:700;color:#e1306c;">0%</span>
+                        <span id="ss_xtg_toast_speed" style="color:#3EE0A5;font-weight:600;">0 MB/s</span>
+                        <span id="ss_xtg_toast_pct" style="font-weight:700;color:#9D7BFF;">0%</span>
                     </div>
                 </div>
             `;
@@ -1107,13 +847,13 @@
 
             var crossBtn = toast.querySelector('#ss_xtg_toast_cross');
             crossBtn.onmouseenter = function () {
-                crossBtn.style.background = '#ef4444';
+                crossBtn.style.background = '#FF6B8B';
                 crossBtn.style.color = '#fff';
                 crossBtn.style.transform = 'scale(1.15)';
             };
             crossBtn.onmouseleave = function () {
-                crossBtn.style.background = 'rgba(239,68,68,0.2)';
-                crossBtn.style.color = '#ef4444';
+                crossBtn.style.background = 'rgba(255,107,139,0.2)';
+                crossBtn.style.color = '#FF6B8B';
                 crossBtn.style.transform = 'scale(1)';
             };
             crossBtn.onclick = function (e) {
@@ -1137,7 +877,7 @@
             xtgSingleToast.style.transform = 'translateY(0)';
             xtgSingleToastElements.file.textContent = filename;
             xtgSingleToastElements.fill.style.width = '0%';
-            xtgSingleToastElements.fill.style.background = 'linear-gradient(90deg,#f09433,#dc2743,#bc1888)';
+            xtgSingleToastElements.fill.style.background = 'linear-gradient(90deg,#F3C677,#C99A9F,#9D7BFF)';
             xtgSingleToastElements.pct.textContent = '0%';
             xtgSingleToastElements.bytes.textContent = '0 MB / 0 MB';
             xtgSingleToastElements.speed.textContent = '0 MB/s';
@@ -1163,7 +903,7 @@
             xtgSingleToastElements.cross.style.display = 'none';
             if (isSuccess) {
                 xtgSingleToastElements.fill.style.width = '100%';
-                xtgSingleToastElements.fill.style.background = '#00ba7c';
+                xtgSingleToastElements.fill.style.background = '#3EE0A5';
             }
         }
         setTimeout(function () {
@@ -1194,7 +934,7 @@
         overlay.style.cssText = [
             'position: fixed',
             'inset: 0',
-            'background: rgba(0, 0, 0, 0.78)',
+            'background: rgba(9, 8, 14, 0.78)',
             'backdrop-filter: blur(10px)',
             '-webkit-backdrop-filter: blur(10px)',
             'z-index: 2147483646',
@@ -1202,16 +942,16 @@
             'align-items: center',
             'justify-content: center',
             'padding: 16px',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
         ].join(';');
 
         var mainTitle = isAlbum ? 'X-TG Album Downloader' : 'X-TG Video Downloader';
         var itemTypeLabel = isAlbum ? 'Photos' : 'Videos';
 
         overlay.innerHTML = `
-            <div style="width:440px;max-width:100%;background:#121212;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.85);color:#f5f5f5;box-sizing:border-box;">
+            <div style="width:440px;max-width:100%;background:#121212;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(9,8,14,0.85);color:#f5f5f5;box-sizing:border-box;">
                 <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
-                    <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 16px rgba(220,39,67,0.5);">
+                    <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 16px rgba(157,123,255,0.5);">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
                             <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
@@ -1220,39 +960,39 @@
                     </div>
                     <div>
                         <div style="font-size:18px;font-weight:800;letter-spacing:0.3px;">${mainTitle}</div>
-                        <div style="font-size:13px;color:#a8a8a8;">${titleText}</div>
+                        <div style="font-size:13px;color:#B4AEC8;">${titleText}</div>
                     </div>
                 </div>
 
                 <!-- NeatDM Engine Status Banner -->
-                <div style="background:rgba(0,186,124,0.12);border:1px solid rgba(0,186,124,0.3);border-radius:12px;padding:12px 14px;margin-bottom:18px;display:flex;align-items:center;gap:12px;">
-                    <div style="width:34px;height:34px;border-radius:8px;background:rgba(0,186,124,0.2);display:flex;align-items:center;justify-content:center;color:#00ba7c;font-size:18px;flex-shrink:0;">
-                        🚀
+                <div style="background:rgba(62,224,165,0.12);border:1px solid rgba(62,224,165,0.3);border-radius:12px;padding:12px 14px;margin-bottom:18px;display:flex;align-items:center;gap:12px;">
+                    <div style="width:34px;height:34px;border-radius:8px;background:rgba(62,224,165,0.2);display:flex;align-items:center;justify-content:center;color:#3EE0A5;font-size:18px;flex-shrink:0;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
                     </div>
                     <div>
-                        <div style="font-size:12px;font-weight:700;color:#00ba7c;letter-spacing:0.3px;">Neat Download Manager (Active)</div>
-                        <div style="font-size:11px;color:#a8a8a8;margin-top:2px;">High-speed download into your configured NeatDM folder.</div>
+                        <div style="font-size:12px;font-weight:700;color:#3EE0A5;letter-spacing:0.3px;">KaivoFlow multi-part engine</div>
+                        <div style="font-size:11px;color:#B4AEC8;margin-top:2px;">Fast downloads straight into your KaivoFlow download folder.</div>
                     </div>
                 </div>
 
                 <!-- Queue Flow Control -->
                 <div style="margin-bottom:20px;">
-                    <label style="display:block;font-size:11px;font-weight:700;color:#e0e0e0;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
+                    <label style="display:block;font-size:11px;font-weight:700;color:#F8F6FC;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
                         Queue Flow Control
                     </label>
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                         <label style="display:flex;align-items:flex-start;gap:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);padding:10px;border-radius:10px;cursor:pointer;">
-                            <input type="radio" name="ss_xtg_pacing" value="paced" checked style="margin-top:2px;accent-color:#00ba7c;" />
+                            <input type="radio" name="ss_xtg_pacing" value="paced" checked style="margin-top:2px;accent-color:#3EE0A5;" />
                             <div>
                                 <div style="font-size:12px;font-weight:700;color:#fff;">Auto-Paced</div>
-                                <div style="font-size:10px;color:#8e8e8e;margin-top:2px;">Paced timer with [Next &gt;&gt;] override</div>
+                                <div style="font-size:10px;color:#B4AEC8;margin-top:2px;">Paced timer with [Next &gt;&gt;] override</div>
                             </div>
                         </label>
                         <label style="display:flex;align-items:flex-start;gap:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);padding:10px;border-radius:10px;cursor:pointer;">
-                            <input type="radio" name="ss_xtg_pacing" value="manual" style="margin-top:2px;accent-color:#00ba7c;" />
+                            <input type="radio" name="ss_xtg_pacing" value="manual" style="margin-top:2px;accent-color:#3EE0A5;" />
                             <div>
                                 <div style="font-size:12px;font-weight:700;color:#fff;">Step-by-Step</div>
-                                <div style="font-size:10px;color:#8e8e8e;margin-top:2px;">Waits for your [Next &gt;&gt;] click</div>
+                                <div style="font-size:10px;color:#B4AEC8;margin-top:2px;">Waits for your [Next &gt;&gt;] click</div>
                             </div>
                         </label>
                     </div>
@@ -1260,30 +1000,30 @@
 
                 <!-- Download Range -->
                 <div style="margin-bottom:20px;">
-                    <label style="display:block;font-size:11px;font-weight:700;color:#e0e0e0;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
+                    <label style="display:block;font-size:11px;font-weight:700;color:#F8F6FC;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
                         Download Range
                     </label>
                     <div style="display:flex;flex-direction:column;gap:8px;">
                         <label style="display:flex;align-items:flex-start;gap:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);padding:10px 12px;border-radius:10px;cursor:pointer;">
-                            <input type="radio" name="ss_xtg_range" value="all" checked style="margin-top:3px;accent-color:#e1306c;" />
+                            <input type="radio" name="ss_xtg_range" value="all" checked style="margin-top:3px;accent-color:#9D7BFF;" />
                             <div>
                                 <div style="font-size:12px;font-weight:700;color:#fff;">All ${itemTypeLabel} ${isAlbum ? '(Auto-expands all album photos)' : '(Multi-Page Auto-Pagination)'}</div>
-                                <div style="font-size:11px;color:#8e8e8e;">${isAlbum ? 'Loads and downloads every photo in this album.' : 'Automatically clicks ">" to download page-by-page until the last page.'}</div>
+                                <div style="font-size:11px;color:#B4AEC8;">${isAlbum ? 'Loads and downloads every photo in this album.' : 'Automatically clicks ">" to download page-by-page until the last page.'}</div>
                             </div>
                         </label>
                         <label style="display:flex;align-items:flex-start;gap:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);padding:10px 12px;border-radius:10px;cursor:pointer;">
-                            <input type="radio" name="ss_xtg_range" value="current_page" style="margin-top:3px;accent-color:#e1306c;" />
+                            <input type="radio" name="ss_xtg_range" value="current_page" style="margin-top:3px;accent-color:#9D7BFF;" />
                             <div>
                                 <div style="font-size:12px;font-weight:700;color:#fff;">Visible ${itemTypeLabel} Only</div>
-                                <div style="font-size:11px;color:#8e8e8e;">Downloads only the currently visible ${itemTypeLabel.toLowerCase()} on this page.</div>
+                                <div style="font-size:11px;color:#B4AEC8;">Downloads only the currently visible ${itemTypeLabel.toLowerCase()} on this page.</div>
                             </div>
                         </label>
                         <label style="display:flex;align-items:center;gap:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);padding:10px 12px;border-radius:10px;cursor:pointer;">
-                            <input type="radio" name="ss_xtg_range" value="limit" style="accent-color:#e1306c;" />
+                            <input type="radio" name="ss_xtg_range" value="limit" style="accent-color:#9D7BFF;" />
                             <div style="display:flex;align-items:center;gap:8px;flex:1;">
                                 <span style="font-size:12px;font-weight:700;color:#fff;">Limit to First</span>
                                 <input id="ss_xtg_limit_input" type="number" min="1" max="1000" value="50" style="width:65px;height:26px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);border-radius:6px;color:#fff;text-align:center;font-size:12px;outline:none;" />
-                                <span style="font-size:12px;color:#8e8e8e;">${itemTypeLabel.toLowerCase()}</span>
+                                <span style="font-size:12px;color:#B4AEC8;">${itemTypeLabel.toLowerCase()}</span>
                             </div>
                         </label>
                     </div>
@@ -1294,7 +1034,7 @@
                     <button id="ss_xtg_modal_cancel" style="flex:1;height:42px;border-radius:999px;background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:14px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                         Cancel
                     </button>
-                    <button id="ss_xtg_modal_start" style="flex:1.4;height:42px;border-radius:999px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 14px rgba(220,39,67,0.4);transition:transform 0.15s ease, box-shadow 0.15s ease;">
+                    <button id="ss_xtg_modal_start" style="flex:1.4;height:42px;border-radius:999px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 14px rgba(157,123,255,0.4);transition:transform 0.15s ease, box-shadow 0.15s ease;">
                         Start Download
                     </button>
                 </div>
@@ -1353,28 +1093,28 @@
             'align-items: center',
             'gap: 4px',
             'pointer-events: none',
-            'box-shadow: 0 4px 12px rgba(0,0,0,0.5)',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            'box-shadow: 0 4px 12px rgba(9,8,14,0.5)',
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
         ].join(';');
 
         if (status === 'downloading') {
-            badge.style.background = 'rgba(18, 18, 18, 0.9)';
-            badge.style.border = '1px solid #e1306c';
+            badge.style.background = 'rgba(18, 16, 28, 0.9)';
+            badge.style.border = '1px solid #9D7BFF';
             badge.style.color = '#fff';
             badge.innerHTML = `
-                <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#e1306c;animation:ss_xtg_pulse 1s infinite;"></span>
+                <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#9D7BFF;animation:ss_xtg_pulse 1s infinite;"></span>
                 <span>${message || 'DOWNLOADING...'}</span>
             `;
         } else if (status === 'completed') {
-            badge.style.background = 'rgba(0, 186, 124, 0.9)';
-            badge.style.border = '1px solid #00ba7c';
+            badge.style.background = 'rgba(62, 224, 165, 0.9)';
+            badge.style.border = '1px solid #3EE0A5';
             badge.style.color = '#ffffff';
-            badge.innerHTML = `✓ ${message || 'SAVED'}`;
+            badge.innerHTML = `${message || 'Saved'}`;
         } else if (status === 'skipped') {
-            badge.style.background = 'rgba(239, 68, 68, 0.9)';
-            badge.style.border = '1px solid #ef4444';
+            badge.style.background = 'rgba(255, 107, 139, 0.9)';
+            badge.style.border = '1px solid #FF6B8B';
             badge.style.color = '#ffffff';
-            badge.innerHTML = `✕ ${message || 'SKIPPED'}`;
+            badge.innerHTML = `${message || 'Skipped'}`;
         }
 
         if (getComputedStyle(card).position === 'static') {
@@ -1408,9 +1148,9 @@
                 }
                 if (hudEl && hudEl.btnPause) {
                     hudEl.btnPause.textContent = xtgIsPaused ? 'Resume' : 'Pause';
-                    hudEl.btnPause.style.background = xtgIsPaused ? '#e1306c' : 'rgba(255,255,255,0.1)';
+                    hudEl.btnPause.style.background = xtgIsPaused ? '#9D7BFF' : 'rgba(255,255,255,0.1)';
                     hudEl.badge.textContent = xtgIsPaused ? 'PAUSED' : 'STREAMING';
-                    hudEl.badge.style.color = xtgIsPaused ? '#f59e0b' : '#e1306c';
+                    hudEl.badge.style.color = xtgIsPaused ? '#FFBE55' : '#9D7BFF';
                     hudEl.speedLbl.textContent = '0 MB/s';
                 }
             },
@@ -1422,8 +1162,8 @@
                 if (hudEl && hudEl.status) {
                     hudEl.status.textContent = 'Download Stopped';
                     hudEl.badge.textContent = 'STOPPED';
-                    hudEl.badge.style.color = '#ef4444';
-                    hudEl.badge.style.borderColor = '#ef4444';
+                    hudEl.badge.style.color = '#FF6B8B';
+                    hudEl.badge.style.borderColor = '#FF6B8B';
                 }
                 setTimeout(function () {
                     if (xtgHud) {
@@ -1498,7 +1238,7 @@
             xtgSetCardTargetBadge(card, 'downloading', 'SAVING...');
             hudEl.status.textContent = `Downloading Photo ${i + 1} of ${totalTarget}`;
             hudEl.badge.textContent = 'STREAMING';
-            hudEl.badge.style.color = '#e1306c';
+            hudEl.badge.style.color = '#9D7BFF';
             hudEl.itemLabel.textContent = `Photo #${i + 1} of ${totalTarget}`;
             hudEl.fileLbl.textContent = filename;
 
@@ -1514,9 +1254,9 @@
 
                 try {
                     xtgSetCardTargetBadge(card, 'downloading', 'NEATDM');
-                    hudEl.status.textContent = `Photo ${i + 1} of ${totalTarget} • NeatDM`;
+                    hudEl.status.textContent = `Photo ${i + 1} of ${totalTarget}`;
                     hudEl.badge.textContent = 'NEATDM';
-                    hudEl.badge.style.color = '#00ba7c';
+                    hudEl.badge.style.color = '#3EE0A5';
 
                     await xtgDispatchToNeat({
                         url: a.href,
@@ -1525,14 +1265,14 @@
                         category: 'normal',
                         origin: window.location.origin,
                         referer: window.location.href
-                    });
+                    }, hudEl);
 
-                    // Pacing delay with live countdown or manual step
-                    await xtgWaitWithPacing(config.pacingMode || 'paced', 3, 0, filename, `Photo #${i + 1} of ${totalTarget}`, hudEl);
+                    // The file is saved; step-by-step mode still waits for [Next >>]
+                    if ((config.pacingMode || 'paced') === 'manual') await xtgWaitWithPacing('manual', 3, 0, filename, `Photo #${i + 1} of ${totalTarget}`, hudEl);
 
                     downloaded++;
                     hudEl.downloaded.textContent = downloaded;
-                    xtgSetCardTargetBadge(card, 'completed', 'IN NEATDM');
+                    xtgSetCardTargetBadge(card, 'completed', 'DOWNLOADING');
                     photoSuccess = true;
                 } catch (err) {
                     attempt++;
@@ -1557,10 +1297,10 @@
         if (xtgIsStopped) return;
 
         hudEl.status.textContent = 'All Photos Downloaded!';
-        hudEl.substatus.textContent = `Saved ${downloaded} photos via Neat Download Manager`;
+        hudEl.substatus.textContent = `Saved ${downloaded} photos`;
         hudEl.badge.textContent = 'COMPLETED';
-        hudEl.badge.style.color = '#00ba7c';
-        hudEl.badge.style.borderColor = '#00ba7c';
+        hudEl.badge.style.color = '#3EE0A5';
+        hudEl.badge.style.borderColor = '#3EE0A5';
         xtgIsRunning = false;
     }
 
@@ -1624,9 +1364,9 @@
                 }
                 if (hudEl && hudEl.btnPause) {
                     hudEl.btnPause.textContent = xtgIsPaused ? 'Resume' : 'Pause';
-                    hudEl.btnPause.style.background = xtgIsPaused ? '#e1306c' : 'rgba(255,255,255,0.1)';
+                    hudEl.btnPause.style.background = xtgIsPaused ? '#9D7BFF' : 'rgba(255,255,255,0.1)';
                     hudEl.badge.textContent = xtgIsPaused ? 'PAUSED' : 'STREAMING';
-                    hudEl.badge.style.color = xtgIsPaused ? '#f59e0b' : '#e1306c';
+                    hudEl.badge.style.color = xtgIsPaused ? '#FFBE55' : '#9D7BFF';
                     hudEl.speedLbl.textContent = '0 MB/s';
                 }
             },
@@ -1638,8 +1378,8 @@
                 if (hudEl && hudEl.status) {
                     hudEl.status.textContent = 'Download Stopped';
                     hudEl.badge.textContent = 'STOPPED';
-                    hudEl.badge.style.color = '#ef4444';
-                    hudEl.badge.style.borderColor = '#ef4444';
+                    hudEl.badge.style.color = '#FF6B8B';
+                    hudEl.badge.style.borderColor = '#FF6B8B';
                 }
                 setTimeout(function () {
                     if (xtgHud) {
@@ -1654,7 +1394,7 @@
         hudEl.scanned.textContent = state.scannedCount;
         hudEl.downloaded.textContent = state.downloadedCount;
         hudEl.skipped.textContent = state.skippedCount;
-        hudEl.substatus.textContent = `@${modelName} • Page ${state.pageNumber} • NeatDM Sequential`;
+        hudEl.substatus.textContent = `@${modelName} • Page ${state.pageNumber} • one by one`;
 
         // Wait for page cards to settle
         hudEl.status.textContent = 'Scanning video cards...';
@@ -1722,7 +1462,7 @@
                     xtgSetCardTargetBadge(card, 'downloading', 'NEATDM');
                     hudEl.status.textContent = 'Resolving video stream...';
                     hudEl.badge.textContent = 'RESOLVING';
-                    hudEl.badge.style.color = '#e1306c';
+                    hudEl.badge.style.color = '#9D7BFF';
                     hudEl.itemLabel.textContent = `Video #${state.downloadedCount + 1} • ${videoTitle}`;
                     hudEl.fileLbl.textContent = filename;
 
@@ -1737,10 +1477,10 @@
                         ? Math.max(12, Math.min(60, Math.ceil(fileBytes / (4 * 1024 * 1024))))
                         : 20;
 
-                    hudEl.status.textContent = 'Dispatching to Neat Download Manager';
+                    hudEl.status.textContent = 'Adding to downloads';
                     hudEl.badge.textContent = 'NEATDM';
-                    hudEl.badge.style.color = '#00ba7c';
-                    hudEl.badge.style.borderColor = '#00ba7c';
+                    hudEl.badge.style.color = '#3EE0A5';
+                    hudEl.badge.style.borderColor = '#3EE0A5';
 
                     // 3. Dispatch to NeatDM
                     await xtgDispatchToNeat({
@@ -1752,12 +1492,11 @@
                         referer: anchor.href,
                         contentLength: fileBytes || '',
                         contentType: headInfo.contentType || 'video/mp4'
-                    });
+                    }, hudEl);
 
-                    // 4. Strict One-by-One Pacing Countdown
-                    // Waits until NeatDM downloads before advancing (or manual [Next >>])
-                    await xtgWaitWithPacing(
-                        state.pacingMode || 'paced',
+                    // 4. One by one: the engine has saved the file; step-by-step mode still waits for [Next >>]
+                    if ((state.pacingMode || 'paced') === 'manual') await xtgWaitWithPacing(
+                        'manual',
                         estSeconds,
                         fileBytes,
                         filename,
@@ -1767,14 +1506,14 @@
 
                     state.downloadedCount++;
                     hudEl.downloaded.textContent = state.downloadedCount;
-                    xtgSetCardTargetBadge(card, 'completed', 'IN NEATDM');
+                    xtgSetCardTargetBadge(card, 'completed', 'DOWNLOADING');
                     videoSuccess = true;
                 } catch (err) {
                     attempt++;
                     if (attempt <= maxRetries && !xtgIsStopped) {
                         hudEl.status.textContent = `Retrying Video (${attempt}/${maxRetries})...`;
                         hudEl.badge.textContent = 'RETRYING';
-                        hudEl.badge.style.color = '#f59e0b';
+                        hudEl.badge.style.color = '#FFBE55';
                         await new Promise(function (r) { setTimeout(r, 1500); });
                     } else {
                         console.warn('[Kaivo XTG] Download failed after retries for video ID:', videoId, err);
@@ -1800,10 +1539,10 @@
         // Check completion condition
         if (state.mode === 'current_page' || (state.mode === 'limit' && state.downloadedCount >= state.limitCount)) {
             hudEl.status.textContent = 'All Downloads Complete!';
-            hudEl.substatus.textContent = `Downloaded ${state.downloadedCount} videos via Neat Download Manager`;
+            hudEl.substatus.textContent = `Downloaded ${state.downloadedCount} videos`;
             hudEl.badge.textContent = 'DONE';
-            hudEl.badge.style.color = '#00ba7c';
-            hudEl.badge.style.borderColor = '#00ba7c';
+            hudEl.badge.style.color = '#3EE0A5';
+            hudEl.badge.style.borderColor = '#3EE0A5';
             xtgClearBatchState();
             xtgIsRunning = false;
             return;
@@ -1835,8 +1574,8 @@
                 hudEl.status.textContent = 'Reached Final Page!';
                 hudEl.substatus.textContent = `All pages processed. Total: ${state.downloadedCount} downloaded.`;
                 hudEl.badge.textContent = 'COMPLETED';
-                hudEl.badge.style.color = '#00ba7c';
-                hudEl.badge.style.borderColor = '#00ba7c';
+                hudEl.badge.style.color = '#3EE0A5';
+                hudEl.badge.style.borderColor = '#3EE0A5';
                 xtgClearBatchState();
                 xtgIsRunning = false;
                 return;
@@ -1846,8 +1585,8 @@
             hudEl.status.textContent = 'Page Finished. Loading Next Page...';
             hudEl.substatus.textContent = `Navigating to Page ${state.pageNumber + 1}...`;
             hudEl.badge.textContent = 'NEXT PAGE';
-            hudEl.badge.style.color = '#38bdf8';
-            hudEl.badge.style.borderColor = '#38bdf8';
+            hudEl.badge.style.color = '#F3C677';
+            hudEl.badge.style.borderColor = '#F3C677';
 
             state.pageNumber++;
             xtgSaveBatchState(state);
@@ -1869,14 +1608,14 @@
         var isReady = await xtgEnsureNeatReady();
         if (!isReady) return;
 
-        xtgShowSingleDownloadToast('Resolving video stream...', '🚀 NeatDM');
+        xtgShowSingleDownloadToast('Resolving video stream...', 'Multi-part');
 
         try {
             var details = await xtgResolveVideoDetails(videoHref);
             var title = cardTitle || details.title || 'video';
             var filename = xtgBuildFilename(modelName, videoId, title);
 
-            xtgShowSingleDownloadToast(filename, '🚀 NeatDM');
+            xtgShowSingleDownloadToast(filename, 'Multi-part');
 
             var headInfo = await xtgProbeHeadInfo(details.videoUrl);
 
@@ -1891,7 +1630,7 @@
                 contentType: headInfo.contentType || 'video/mp4'
             });
 
-            xtgCloseSingleToast('Sent to Neat Download Manager!', true);
+            xtgCloseSingleToast('Added to KaivoFlow downloads', true);
         } catch (err) {
             console.error('[Kaivo XTG] Single download error:', err);
             xtgCloseSingleToast('Download failed: ' + (err.message || 'Error'), false);
@@ -1906,7 +1645,7 @@
         var albumId = albumMatch ? albumMatch[1] : '0';
         var filename = xtgBuildImageFilename(albumTitle || 'album', albumId, 1, origId);
 
-        xtgShowSingleDownloadToast(filename, '🚀 NeatDM');
+        xtgShowSingleDownloadToast(filename, 'Multi-part');
 
         try {
             await xtgDispatchToNeat({
@@ -1917,7 +1656,7 @@
                 origin: window.location.origin,
                 referer: window.location.href
             });
-            xtgCloseSingleToast('Sent to Neat Download Manager!', true);
+            xtgCloseSingleToast('Added to KaivoFlow downloads', true);
         } catch (err) {
             console.error('[Kaivo XTG] Single image download error:', err);
             xtgCloseSingleToast('Download failed: ' + (err.message || 'Error'), false);
@@ -1950,12 +1689,12 @@
                 'width: 32px',
                 'height: 32px',
                 'border-radius: 50%',
-                'background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)',
+                'background: linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%)',
                 'display: flex',
                 'align-items: center',
                 'justify-content: center',
                 'cursor: pointer',
-                'box-shadow: 0 4px 12px rgba(0,0,0,0.4), 0 0 10px rgba(220,39,67,0.4)',
+                'box-shadow: 0 4px 12px rgba(9,8,14,0.4), 0 0 10px rgba(157,123,255,0.4)',
                 'transition: transform 0.15s ease, box-shadow 0.15s ease',
                 'user-select: none'
             ].join(';');
@@ -1968,11 +1707,11 @@
 
             btn.onmouseenter = function () {
                 this.style.transform = 'scale(1.15)';
-                this.style.boxShadow = '0 6px 16px rgba(0,0,0,0.5), 0 0 16px rgba(220,39,67,0.7)';
+                this.style.boxShadow = '0 6px 16px rgba(9,8,14,0.5), 0 0 16px rgba(157,123,255,0.7)';
             };
             btn.onmouseleave = function () {
                 this.style.transform = 'scale(1)';
-                this.style.boxShadow = '0 4px 12px rgba(0,0,0,0.4), 0 0 10px rgba(220,39,67,0.4)';
+                this.style.boxShadow = '0 4px 12px rgba(9,8,14,0.4), 0 0 10px rgba(157,123,255,0.4)';
             };
 
             (function (targetAnchor, targetCard) {
@@ -2019,12 +1758,12 @@
                 'width: 32px',
                 'height: 32px',
                 'border-radius: 50%',
-                'background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)',
+                'background: linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%)',
                 'display: flex',
                 'align-items: center',
                 'justify-content: center',
                 'cursor: pointer',
-                'box-shadow: 0 4px 12px rgba(0,0,0,0.5), 0 0 10px rgba(220,39,67,0.4)',
+                'box-shadow: 0 4px 12px rgba(9,8,14,0.5), 0 0 10px rgba(157,123,255,0.4)',
                 'transition: transform 0.15s ease, box-shadow 0.15s ease',
                 'user-select: none'
             ].join(';');
@@ -2037,11 +1776,11 @@
 
             imgBtn.onmouseenter = function () {
                 this.style.transform = 'scale(1.15)';
-                this.style.boxShadow = '0 6px 16px rgba(0,0,0,0.6), 0 0 16px rgba(220,39,67,0.8)';
+                this.style.boxShadow = '0 6px 16px rgba(9,8,14,0.6), 0 0 16px rgba(157,123,255,0.8)';
             };
             imgBtn.onmouseleave = function () {
                 this.style.transform = 'scale(1)';
-                this.style.boxShadow = '0 4px 12px rgba(0,0,0,0.5), 0 0 10px rgba(220,39,67,0.4)';
+                this.style.boxShadow = '0 4px 12px rgba(9,8,14,0.5), 0 0 10px rgba(157,123,255,0.4)';
             };
 
             (function (targetA) {
@@ -2076,12 +1815,12 @@
             'align-items: center',
             'gap: 8px',
             'padding: 8px 18px',
-            'background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)',
+            'background: linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%)',
             'color: #ffffff',
             'border-radius: 8px',
             'font-weight: 700',
             'font-size: 13px',
-            'box-shadow: 0 4px 14px rgba(220,39,67,0.35)',
+            'box-shadow: 0 4px 14px rgba(157,123,255,0.35)',
             'transition: transform 0.15s ease, box-shadow 0.15s ease',
             'user-select: none',
             'margin-left: 8px'
@@ -2096,11 +1835,11 @@
 
         btn.onmouseenter = function () {
             btn.style.transform = 'translateY(-1px)';
-            btn.style.boxShadow = '0 6px 18px rgba(220,39,67,0.5)';
+            btn.style.boxShadow = '0 6px 18px rgba(157,123,255,0.5)';
         };
         btn.onmouseleave = function () {
             btn.style.transform = 'translateY(0)';
-            btn.style.boxShadow = '0 4px 14px rgba(220,39,67,0.35)';
+            btn.style.boxShadow = '0 4px 14px rgba(157,123,255,0.35)';
         };
 
         btn.onclick = function (e) {
@@ -2133,12 +1872,12 @@
             'align-items: center',
             'gap: 8px',
             'padding: 8px 18px',
-            'background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)',
+            'background: linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%)',
             'color: #ffffff',
             'border-radius: 8px',
             'font-weight: 700',
             'font-size: 13px',
-            'box-shadow: 0 4px 14px rgba(220,39,67,0.35)',
+            'box-shadow: 0 4px 14px rgba(157,123,255,0.35)',
             'transition: transform 0.15s ease, box-shadow 0.15s ease',
             'user-select: none',
             'margin-left: 16px',
@@ -2154,11 +1893,11 @@
 
         btn.onmouseenter = function () {
             btn.style.transform = 'translateY(-1px)';
-            btn.style.boxShadow = '0 6px 18px rgba(220,39,67,0.5)';
+            btn.style.boxShadow = '0 6px 18px rgba(157,123,255,0.5)';
         };
         btn.onmouseleave = function () {
             btn.style.transform = 'translateY(0)';
-            btn.style.boxShadow = '0 4px 14px rgba(220,39,67,0.35)';
+            btn.style.boxShadow = '0 4px 14px rgba(157,123,255,0.35)';
         };
 
         btn.onclick = function (e) {
@@ -2188,14 +1927,14 @@
             'display: inline-flex',
             'align-items: center',
             'gap: 6px',
-            'background: linear-gradient(45deg, #f09433 0%, #dc2743 60%, #bc1888 100%)',
+            'background: linear-gradient(45deg, #F3C677 0%, #C99A9F 60%, #9D7BFF 100%)',
             'color: #ffffff !important',
             'border-radius: 8px',
             'padding: 7px 14px',
             'font-weight: 700',
             'font-size: 13px',
             'text-decoration: none',
-            'box-shadow: 0 4px 12px rgba(220,39,67,0.4)',
+            'box-shadow: 0 4px 12px rgba(157,123,255,0.4)',
             'cursor: pointer',
             'transition: transform 0.15s ease',
             'margin-left: 6px'
@@ -2237,9 +1976,9 @@
                 }
                 if (hudEl && hudEl.btnPause) {
                     hudEl.btnPause.textContent = xtgIsPaused ? 'Resume' : 'Pause';
-                    hudEl.btnPause.style.background = xtgIsPaused ? '#e1306c' : 'rgba(255,255,255,0.1)';
+                    hudEl.btnPause.style.background = xtgIsPaused ? '#9D7BFF' : 'rgba(255,255,255,0.1)';
                     hudEl.badge.textContent = xtgIsPaused ? 'PAUSED' : 'STREAMING';
-                    hudEl.badge.style.color = xtgIsPaused ? '#f59e0b' : '#e1306c';
+                    hudEl.badge.style.color = xtgIsPaused ? '#FFBE55' : '#9D7BFF';
                     hudEl.speedLbl.textContent = '0 MB/s';
                 }
             }, function onStop() {
@@ -2251,8 +1990,8 @@
             hudEl.status.textContent = 'Waiting for page load to settle...';
             hudEl.substatus.textContent = `@${modelName} • Page ${state.pageNumber} • Resuming Stream`;
             hudEl.badge.textContent = 'WAITING';
-            hudEl.badge.style.color = '#f59e0b';
-            hudEl.badge.style.borderColor = '#f59e0b';
+            hudEl.badge.style.color = '#FFBE55';
+            hudEl.badge.style.borderColor = '#FFBE55';
             hudEl.scanned.textContent = state.scannedCount;
             hudEl.downloaded.textContent = state.downloadedCount;
             hudEl.skipped.textContent = state.skippedCount;

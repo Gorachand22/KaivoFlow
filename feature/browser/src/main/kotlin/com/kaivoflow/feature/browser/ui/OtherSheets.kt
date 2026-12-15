@@ -1,9 +1,14 @@
 package com.kaivoflow.feature.browser.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,38 +28,22 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Tab
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,9 +61,7 @@ import com.kaivoflow.core.browser.BrowserLibrary
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.browser.formatBytes
 import com.kaivoflow.core.design.KaivoTheme
-import com.kaivoflow.feature.browser.DownloadDraft
 import com.kaivoflow.feature.browser.FindState
-import com.kaivoflow.feature.browser.engine.HitInfo
 import java.text.DateFormat
 import java.util.Date
 
@@ -91,40 +78,110 @@ internal fun LibrarySheetContent(
     startWithSaved: Boolean = false,
     savedPages: List<java.io.File> = emptyList(),
     onDeleteSaved: (java.io.File) -> Unit = {},
+    /** The history to list (from the database: searched, and longer as the list is scrolled). */
+    historyRows: List<com.kaivoflow.core.browser.HistoryEntry> = library.history,
+    historyQuery: String = "",
+    onHistoryQuery: (String) -> Unit = {},
+    onLoadMoreHistory: () -> Unit = {},
+    startWithReadLater: Boolean = false,
+    readLater: List<com.kaivoflow.feature.browser.data.ReadLaterRow> = emptyList(),
+    onOpenReadLater: (com.kaivoflow.feature.browser.data.ReadLaterRow) -> Unit = {},
+    onSetRead: (url: String, read: Boolean) -> Unit = { _, _ -> },
+    onRemoveReadLater: (String) -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     var history by remember { mutableStateOf(startWithHistory) }
     var saved by remember { mutableStateOf(startWithSaved) }
+    var later by remember { mutableStateOf(startWithReadLater) }
     val format = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.86f).navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Pill("Bookmarks", !history && !saved, { history = false; saved = false }, icon = Icons.Rounded.Bookmark)
-            Spacer(Modifier.width(8.dp))
-            Pill("History", history && !saved, { history = true; saved = false }, icon = Icons.Rounded.History)
-            Spacer(Modifier.width(8.dp))
-            Pill("Saved", saved, { saved = true }, icon = Icons.Rounded.Folder)
-            Spacer(Modifier.weight(1f))
-            if (history && !saved && library.history.isNotEmpty()) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                Pill("Bookmarks", !history && !saved && !later, { history = false; saved = false; later = false }, icon = Icons.Rounded.Bookmark)
+                Spacer(Modifier.width(8.dp))
+                Pill("History", history && !saved && !later, { history = true; saved = false; later = false }, icon = Icons.Rounded.History)
+                Spacer(Modifier.width(8.dp))
+                val unread = readLater.count { !it.read }
+                Pill(if (unread > 0) "Read later  $unread" else "Read later", later, { later = true; saved = false; history = false }, icon = Icons.Rounded.AutoStories)
+                Spacer(Modifier.width(8.dp))
+                Pill("Saved", saved && !later, { saved = true; later = false }, icon = Icons.Rounded.Folder)
+            }
+            if (history && !saved && !later && historyRows.isNotEmpty() && historyQuery.isEmpty()) {
                 Text("Clear", color = colors.velvetRose, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClearHistory).padding(10.dp))
             }
         }
         Spacer(Modifier.height(8.dp))
-        val rows: List<Triple<String, String, String>> = if (saved) {
-            savedPages.sortedByDescending { it.lastModified() }.map { f ->
-                Triple("file://" + f.absolutePath, f.nameWithoutExtension.substringBeforeLast('-'), format.format(Date(f.lastModified())) + " · " + com.kaivoflow.core.browser.formatBytes(f.length()))
+        if (later) {
+            ReadLaterList(readLater, onOpenReadLater, onSetRead, onRemoveReadLater)
+            return@Column
+        }
+        if (history && !saved) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = historyQuery, onValueChange = onHistoryQuery, singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = colors.inkPrimary, fontSize = 15.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.royalGold),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(50)).background(colors.surfaceCard).padding(horizontal = 16.dp, vertical = 10.dp),
+                decorationBox = { inner -> Box { if (historyQuery.isEmpty()) Text("Search history", color = colors.inkMuted, fontSize = 15.sp); inner() } },
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+        // Saved pages: search inside the pages themselves (their text is read from the saved files, off the main thread).
+        var savedQuery by remember { mutableStateOf("") }
+        var savedHits by remember { mutableStateOf<Map<String, String>?>(null) }
+        if (saved && savedPages.isNotEmpty()) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = savedQuery, onValueChange = { savedQuery = it }, singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = colors.inkPrimary, fontSize = 15.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.royalGold),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(50)).background(colors.surfaceCard).padding(horizontal = 16.dp, vertical = 10.dp),
+                decorationBox = { inner -> Box { if (savedQuery.isEmpty()) Text("Search inside saved pages", color = colors.inkMuted, fontSize = 15.sp); inner() } },
+            )
+            Spacer(Modifier.height(4.dp))
+            androidx.compose.runtime.LaunchedEffect(savedQuery, savedPages) {
+                val q = savedQuery.trim()
+                if (q.length < 2) { savedHits = null; return@LaunchedEffect }
+                kotlinx.coroutines.delay(250)
+                savedHits = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    savedPages.mapNotNull { f ->
+                        val text = SavedText.of(f)
+                        val hit = com.kaivoflow.core.browser.Mhtml.snippet(text, q) ?: f.nameWithoutExtension.takeIf { it.contains(q, true) }?.let { "Title matches" }
+                        hit?.let { "file://" + f.absolutePath to it }
+                    }.toMap()
+                }
             }
-        } else if (history) {
-            library.history.map { Triple(it.url, it.title.ifBlank { it.url }, format.format(Date(it.visitedAt))) }
-        } else {
-            library.bookmarks.map { Triple(it.url, it.title, UrlResolver.hostOf(it.url).orEmpty()) }
+        }
+        // Built once per change, not on every redraw: history holds up to 2,000 visits.
+        val rows: List<Triple<String, String, String>> = remember(saved, history, historyRows, library.bookmarks, savedPages, savedHits) {
+            if (saved) {
+                val hits = savedHits
+                savedPages.sortedByDescending { it.lastModified() }
+                    .filter { hits == null || ("file://" + it.absolutePath) in hits }
+                    .map { f ->
+                        val path = "file://" + f.absolutePath
+                        Triple(path, f.nameWithoutExtension.substringBeforeLast('-'), hits?.get(path) ?: (format.format(Date(f.lastModified())) + " · " + com.kaivoflow.core.browser.formatBytes(f.length())))
+                    }
+            } else if (history) {
+                historyRows.map { Triple(it.url, it.title.ifBlank { it.url }, format.format(Date(it.visitedAt))) }
+            } else {
+                library.bookmarks.map { Triple(it.url, it.title, UrlResolver.hostOf(it.url).orEmpty()) }
+            }
+        }
+        // A list key must be unique or the list crashes: the same page opened twice in one minute (redirects,
+        // "loading…" pages) gave two rows the same url + time.
+        val keys = remember(rows) {
+            val seen = HashMap<String, Int>()
+            rows.map { r -> val base = r.first + "|" + r.third; val n = (seen[base] ?: 0) + 1; seen[base] = n; if (n == 1) base else "$base#$n" }
         }
         if (rows.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(when { saved -> "No saved pages. Use Menu › Save page for offline."; history -> "No history yet"; else -> "No bookmarks yet. Tap the star in the menu to add one." }, color = colors.inkSecondary)
+                Text(when { saved && savedHits != null -> "No saved page contains \"${savedQuery.trim()}\""; saved -> "No saved pages. Use Menu › Save page for offline."; history && historyQuery.isNotEmpty() -> "Nothing in history matches"; history -> "No history yet"; else -> "No bookmarks yet. Tap the star in the menu to add one." }, color = colors.inkSecondary)
             }
         } else {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                items(rows, key = { it.first + it.third }) { (url, title, sub) ->
+                items(rows.size, key = { keys[it] }) { i ->
+                    val (url, title, sub) = rows[i]
+                    // Near the end of the loaded history: ask the database for more.
+                    if (history && !saved && i == rows.lastIndex) androidx.compose.runtime.LaunchedEffect(rows.size) { onLoadMoreHistory() }
                     Row(
                         Modifier.fillMaxWidth().animateItem().clip(RoundedCornerShape(14.dp)).clickable { onOpen(url) }.padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -220,5 +277,56 @@ internal fun BrowserDialog(title: String, text: String, confirm: String, dismiss
     )
 }
 
-@Suppress("unused")
-private val keepIcon = Icons.Rounded.OpenInBrowser
+/** The reading list: unread pages first; each shows whether it can be read offline. */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.ReadLaterList(
+    rows: List<com.kaivoflow.feature.browser.data.ReadLaterRow>,
+    onOpen: (com.kaivoflow.feature.browser.data.ReadLaterRow) -> Unit,
+    onSetRead: (String, Boolean) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    if (rows.isEmpty()) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("Nothing to read later. On any page, open the menu and tap Read later: the page is kept here with a copy that opens without internet.", color = colors.inkSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        return
+    }
+    val format = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
+    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+        items(rows.size, key = { rows[it].url }) { i ->
+            val r = rows[i]
+            Row(
+                Modifier.fillMaxWidth().animateItem().clip(RoundedCornerShape(14.dp)).clickable { onOpen(r) }.padding(horizontal = 8.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box {
+                    LetterTile(r.host.ifBlank { r.title }, size = 38)
+                    if (!r.read) Box(Modifier.align(Alignment.TopEnd).size(10.dp).clip(RoundedCornerShape(5.dp)).background(colors.royalGold))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(r.title, color = if (r.read) colors.inkSecondary else colors.inkPrimary, fontWeight = if (r.read) FontWeight.Normal else FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        r.host + " · " + format.format(Date(r.addedAt)) + if (r.archive != null) " · offline copy" else "",
+                        color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BrowserIconButton(if (r.read) Icons.Rounded.MarkEmailUnread else Icons.Rounded.DoneAll, if (r.read) "Mark unread" else "Mark read", { onSetRead(r.url, !r.read) }, size = 36, tint = colors.inkMuted)
+                BrowserIconButton(Icons.Rounded.Close, "Remove", { onRemove(r.url) }, size = 36, tint = colors.inkMuted)
+            }
+        }
+    }
+}
+
+/** The readable text of saved pages, cached per file version so a search reads each file once. */
+internal object SavedText {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+    fun of(f: java.io.File): String {
+        val key = f.absolutePath
+        cache[key]?.takeIf { it.first == f.lastModified() }?.let { return it.second }
+        val text = runCatching { if (f.length() > 25_000_000) "" else com.kaivoflow.core.browser.Mhtml.text(f.readText()) }.getOrDefault("")
+        cache[key] = f.lastModified() to text
+        return text
+    }
+}

@@ -14,6 +14,8 @@ data class SavedLogin(
     val lastUsedAt: Long = 0,
     val timesUsed: Int = 0,
     val note: String = "",
+    /** Two-step sign-in: an otpauth:// link or base32 secret (see [Totp]). Empty when none. */
+    val totp: String = "",
 )
 
 /** What to ask the person after they sign in somewhere. */
@@ -88,29 +90,31 @@ object LoginVault {
 
 /** Import and export in the CSV layout Chrome, Edge, Brave and most password managers use. */
 object PasswordCsv {
-    data class Row(val url: String, val username: String, val password: String, val note: String = "")
+    data class Row(val url: String, val username: String, val password: String, val note: String = "", val totp: String = "")
 
     fun parse(text: String): List<Row> {
         val records = records(text.removePrefix("﻿"))
         if (records.isEmpty()) return emptyList()
         val header = records.first().map { it.trim().lowercase() }
-        val hasHeader = header.any { it == "password" }
+        val hasHeader = header.any { it == "password" || it == "login_password" }
         val url = if (hasHeader) header.indexOfFirst { it == "url" || it == "website" || it == "login_uri" || it == "origin" } else 0
         val user = if (hasHeader) header.indexOfFirst { it == "username" || it == "login" || it == "login_username" || it == "user" } else 1
         val pass = if (hasHeader) header.indexOfFirst { it == "password" || it == "login_password" } else 2
         val note = if (hasHeader) header.indexOfFirst { it == "note" || it == "notes" || it == "extra" } else -1
+        // Bitwarden (login_totp), 1Password / Proton (otpauth, one-time password), KeePassXC (totp).
+        val totp = if (hasHeader) header.indexOfFirst { it == "totp" || it == "login_totp" || it == "otpauth" || it == "one-time password" || it == "otp" } else -1
         return records.drop(if (hasHeader) 1 else 0).mapNotNull { r ->
             val p = r.getOrNull(pass)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val u = r.getOrNull(url).orEmpty().trim()
             if (u.isEmpty()) return@mapNotNull null
-            Row(u, r.getOrNull(user).orEmpty(), p, if (note >= 0) r.getOrNull(note).orEmpty() else "")
+            Row(u, r.getOrNull(user).orEmpty(), p, if (note >= 0) r.getOrNull(note).orEmpty() else "", if (totp >= 0) r.getOrNull(totp).orEmpty().trim().takeIf { Totp.parse(it) != null }.orEmpty() else "")
         }
     }
 
     fun format(logins: List<SavedLogin>): String = buildString {
-        append("name,url,username,password,note\n")
+        append("name,url,username,password,note,totp\n")
         logins.sortedBy { it.host }.forEach { l ->
-            append(listOf(l.host, "https://${l.host}/", l.username, l.password, l.note).joinToString(",") { quote(it) }).append('\n')
+            append(listOf(l.host, "https://${l.host}/", l.username, l.password, l.note, l.totp).joinToString(",") { quote(it) }).append('\n')
         }
     }
 

@@ -1,5 +1,7 @@
 package com.kaivoflow.feature.browser
 
+import com.kaivoflow.feature.browser.engine.continueWithoutOtr
+
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -49,6 +51,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -111,7 +117,7 @@ sealed interface BrowserSheet {
     data object Captured : BrowserSheet
     data class Download(val draft: DownloadDraft) : BrowserSheet
     data class LongPress(val hit: HitInfo) : BrowserSheet
-    data class Library(val showHistory: Boolean, val saved: Boolean = false) : BrowserSheet
+    data class Library(val showHistory: Boolean, val saved: Boolean = false, val readLater: Boolean = false) : BrowserSheet
     data object ClearData : BrowserSheet
     data class Ssl(val handler: SslErrorHandler, val error: SslError) : BrowserSheet
     data class SitePermissionAsk(val origin: String, val what: String, val onAnswer: (Boolean) -> Unit) : BrowserSheet
@@ -121,7 +127,6 @@ sealed interface BrowserSheet {
     data class HideElement(val hit: HitInfo) : BrowserSheet
     data class Preview(val url: String, val blockImages: Boolean) : BrowserSheet
     data class Reader(val article: ReaderArticle) : BrowserSheet
-    data object UserScripts : BrowserSheet
     data object Grabber : BrowserSheet
     data class GroupPicker(val url: String?, val tabId: String?) : BrowserSheet
     /** Per-site panel: what is blocked, and every setting for this site. */
@@ -130,12 +135,23 @@ sealed interface BrowserSheet {
     data class SavePassword(val host: String, val username: String, val password: String, val update: Boolean) : BrowserSheet
     data class Qr(val text: String, val title: String) : BrowserSheet
     data class QrResult(val text: String) : BrowserSheet
-    /** Automation hub: site scripts and recorded automations. [tab] 0 = scripts, 1 = recordings. */
-    data class Automation(val tab: Int = 0) : BrowserSheet
+    /** Scripts & extensions that run on matching sites. [tab] 0 = single scripts, 1 = extensions. */
+    data object Automation : BrowserSheet
     /** Developer tools ("god mode"): console, network, storage, cookies, page info and power tools. */
     data object DevTools : BrowserSheet
     data class Duplicate(val draft: DownloadDraft, val existingId: String, val existingName: String) : BrowserSheet
     data class PermissionAsk(val host: String, val what: String, val onAnswer: (allow: Boolean, remember: Boolean) -> Unit) : BrowserSheet
+    /** Optional add-ons (Bear, FFmpeg): install, update, remove. */
+    data object Plugins : BrowserSheet
+    /** What the open page can learn about the phone, and which Shields protect it. */
+    data object PrivacyCheck : BrowserSheet
+    /** Search every browser action, tab, bookmark and setting. */
+    data object Commands : BrowserSheet
+    /** Pages watched for changes. */
+    data object Watches : BrowserSheet
+    data object Torrents : BrowserSheet
+    /** 🐻 Bear's playground for the given page. */
+    data class Bear(val context: com.kaivoflow.feature.browser.plugins.BearContext) : BrowserSheet
 }
 
 /** "Sign in as …" chip shown over a page that has a password field and saved logins for its site. */
@@ -152,7 +168,6 @@ sealed interface BrowserEvent {
     data class RuntimePermissions(val permissions: List<String>, val onResult: (Boolean) -> Unit) : BrowserEvent
     data object Exit : BrowserEvent
     data class ShareFile(val uri: Uri, val mime: String) : BrowserEvent
-    data class Speak(val text: String?) : BrowserEvent
     data class PinShortcut(val url: String, val title: String) : BrowserEvent
     /** Ask for the screen lock (fingerprint, face or PIN) before showing or filling a password. */
     data class Authenticate(val reason: String, val onResult: (Boolean) -> Unit) : BrowserEvent
@@ -169,41 +184,41 @@ data class FindState(val query: String = "", val active: Int = 0, val total: Int
 
 @HiltViewModel
 class BrowserViewModel @Inject constructor(
-    private val settingsStore: BrowserSettingsStore,
-    private val libraryStore: BrowserLibraryStore,
+    internal val settingsStore: BrowserSettingsStore,
+    internal val libraryStore: BrowserLibraryStore,
     val engine: BrowserEngine,
-    private val downloads: DownloadStarter,
+    internal val downloads: DownloadStarter,
     val downloadEngine: com.kaivoflow.feature.browser.download.DownloadEngine,
-    private val adBlockRepo: AdBlockRepository,
+    internal val adBlockRepo: AdBlockRepository,
     val passwords: com.kaivoflow.feature.browser.data.PasswordStore,
     val scriptHost: com.kaivoflow.feature.browser.scripts.ScriptHost,
-    val recordings: com.kaivoflow.feature.browser.automation.RecordingStore,
-    val runner: com.kaivoflow.feature.browser.automation.RpaRunner,
+    private val browserMonitor: com.kaivoflow.feature.browser.monitor.BrowserMonitor,
+    val torrents: com.kaivoflow.feature.browser.torrent.TorrentEngine,
 ) : ViewModel(), EngineListener {
 
     val settings: StateFlow<BrowserSettings> = settingsStore.settings
     val library: StateFlow<BrowserLibrary> = libraryStore.library
     val adRuleCount: StateFlow<Int> = adBlockRepo.ruleCount
 
-    private val _tabs = MutableStateFlow(TabsState())
+    internal val _tabs = MutableStateFlow(TabsState())
     val tabs: StateFlow<TabsState> = _tabs.asStateFlow()
 
-    private val _pages = MutableStateFlow<Map<String, PageState>>(emptyMap())
+    internal val _pages = MutableStateFlow<Map<String, PageState>>(emptyMap())
     val pages: StateFlow<Map<String, PageState>> = _pages.asStateFlow()
 
-    private val _captures = MutableStateFlow<Map<String, CaptureList>>(emptyMap())
+    internal val _captures = MutableStateFlow<Map<String, CaptureList>>(emptyMap())
     val captures: StateFlow<Map<String, CaptureList>> = _captures.asStateFlow()
 
     private val _captureFilter = MutableStateFlow(CaptureFilter())
     val captureFilter: StateFlow<CaptureFilter> = _captureFilter.asStateFlow()
 
-    private val _sheet = MutableStateFlow<BrowserSheet>(BrowserSheet.None)
+    internal val _sheet = MutableStateFlow<BrowserSheet>(BrowserSheet.None)
     val sheet: StateFlow<BrowserSheet> = _sheet.asStateFlow()
 
     private val _find = MutableStateFlow<FindState?>(null)
     val find: StateFlow<FindState?> = _find.asStateFlow()
 
-    private val _fullscreen = MutableStateFlow<Pair<View, WebChromeClient.CustomViewCallback>?>(null)
+    internal val _fullscreen = MutableStateFlow<Pair<View, WebChromeClient.CustomViewCallback>?>(null)
     val fullscreen: StateFlow<Pair<View, WebChromeClient.CustomViewCallback>?> = _fullscreen.asStateFlow()
 
     private val _events = MutableSharedFlow<BrowserEvent>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -221,6 +236,20 @@ class BrowserViewModel @Inject constructor(
 
     init {
         engine.listener = this
+        // Local crash log: told about once, next time the browser opens; shared only if the person taps Share.
+        com.kaivoflow.feature.browser.data.CrashLog.install(engine.app)
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(1_500)
+            val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.kaivoflow.feature.browser.data.CrashLog.takeUnseen(engine.app) } ?: return@launch
+            emit(BrowserEvent.Message("KaivoFlow closed unexpectedly last time", "Share report") {
+                emit(BrowserEvent.ShareText(report, "kaivoflow-crash.txt", "text/plain"))
+            })
+        }
+        // Tabs that must stay alive when the browser puts old tabs to sleep to save memory.
+        engine.keepAwake = { id ->
+            com.kaivoflow.feature.browser.floating.FloatingBrowserService.floatingTab.value == id ||
+                engine.hawk.status.value[id]?.let { it.recording || it.saving || it.finding } == true
+        }
         val s = settingsStore.settings.value
         val saved = libraryStore.savedTabs.value
         _tabs.value = if (s.restoreTabs && saved.tabs.isNotEmpty()) saved else TabsState()
@@ -233,18 +262,18 @@ class BrowserViewModel @Inject constructor(
         if (stale.isNotEmpty()) emit(BrowserEvent.Message("Closed ${stale.size} tabs you hadn't used in ${s.closeInactiveTabsDays} days"))
     }
 
-    private val _loginChip = MutableStateFlow<LoginChip?>(null)
+    internal val _loginChip = MutableStateFlow<LoginChip?>(null)
     val loginChip: StateFlow<LoginChip?> = _loginChip.asStateFlow()
-    private var unlockedUntil = 0L
+    internal var unlockedUntil = 0L
 
-    private val _pipFill = MutableStateFlow(false)
+    internal val _pipFill = MutableStateFlow(false)
     /** The page's video was stretched over the page for picture-in-picture (outside full-screen). */
     val pipFill: StateFlow<Boolean> = _pipFill.asStateFlow()
 
     // region Tabs & navigation
 
     val currentTab: BrowserTab? get() = _tabs.value.selected
-    private val currentId: String? get() = _tabs.value.selectedId
+    internal val currentId: String? get() = _tabs.value.selectedId
 
     fun newTab(url: String? = null, incognito: Boolean = currentTab?.incognito ?: false, select: Boolean = true, afterCurrent: Boolean = false): String {
         val now = System.currentTimeMillis()
@@ -262,7 +291,7 @@ class BrowserViewModel @Inject constructor(
         return tab.id
     }
 
-    private val _thumbs = MutableStateFlow<Map<String, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap())
+    internal val _thumbs = MutableStateFlow<Map<String, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap())
     /** Pictures of tabs for the tab switcher, taken when a tab is left or the switcher opens. */
     val thumbs: StateFlow<Map<String, androidx.compose.ui.graphics.ImageBitmap>> = _thumbs.asStateFlow()
 
@@ -270,7 +299,10 @@ class BrowserViewModel @Inject constructor(
     fun captureThumb(tabId: String? = currentId) {
         val id = tabId ?: return
         if (_pages.value[id]?.isStartPage == true) { _thumbs.update { it - id }; return }
-        engine.thumbnail(id)?.let { bmp -> _thumbs.update { it + (id to bmp.asImageBitmap()) } }
+        engine.thumbnail(id)?.let { bmp ->
+            // Newest last; only the tabs used most recently keep a picture (each is a few hundred KB).
+            _thumbs.update { old -> (old - id + (id to bmp.asImageBitmap())).let { m -> if (m.size > MAX_THUMBS) m.entries.drop(m.size - MAX_THUMBS).associate { it.toPair() } else m } }
+        }
     }
 
     /** A group to open in the tab switcher when it next appears (from the group bar's "show all"). */
@@ -322,6 +354,7 @@ class BrowserViewModel @Inject constructor(
         _tabs.update { it.closeAll(incognito) }
         _pages.update { it - ids.toSet() }
         _captures.update { it - ids.toSet() }
+        _thumbs.update { it - ids.toSet() }
         if (_tabs.value.tabs.isEmpty()) newTab(incognito = false)
     }
 
@@ -330,6 +363,8 @@ class BrowserViewModel @Inject constructor(
         ids.forEach(engine::destroy)
         _tabs.update { it.closeOthers(keep) }
         _pages.update { it - ids.toSet() }
+        _captures.update { it - ids.toSet() }
+        _thumbs.update { it - ids.toSet() }
     }
 
     fun moveTab(from: Int, to: Int) = _tabs.update { it.move(from, to) }
@@ -337,6 +372,7 @@ class BrowserViewModel @Inject constructor(
     /** Address bar submit. */
     fun navigate(input: String) {
         val tab = currentTab ?: return
+        if (isMagnet(input)) { addMagnet(input); return }
         val engineChoice = if (tab.incognito) settings.value.incognitoSearchEngine else settings.value.searchEngine
         val url = UrlResolver.resolve(input, engineChoice, settings.value.customSearchUrl)
         openIn(tab.id, url)
@@ -348,7 +384,8 @@ class BrowserViewModel @Inject constructor(
 
     fun openIn(tabId: String, url: String) {
         _tabs.update { s -> s.update(tabId) { it.copy(url = url) } }
-        _pages.update { it + (tabId to (it[tabId] ?: PageState()).copy(url = url, loading = !UrlResolver.isInternal(url), progress = 5)) }
+        // The old page's title does not belong to the new address (it named files downloaded from a typed link).
+        _pages.update { it + (tabId to (it[tabId] ?: PageState()).let { p -> p.copy(url = url, title = if (p.url == url) p.title else "", loading = !UrlResolver.isInternal(url), progress = 5) }) }
         if (UrlResolver.isInternal(url)) return
         val tab = _tabs.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (engine.peek(tabId) == null) engine.obtain(tab) else engine.load(tabId, url)
@@ -423,7 +460,79 @@ class BrowserViewModel @Inject constructor(
     }
 
     fun removeShortcut(url: String) = libraryStore.updateLibrary { it.removeShortcut(url) }
-    fun removeHistory(url: String) = libraryStore.updateLibrary { it.removeHistory(url) }
+    fun removeHistory(url: String) = libraryStore.removeHistory(url)
+
+    private companion object { const val HISTORY_PAGE = 300; const val MAX_THUMBS = 24 }
+
+    // region History sheet: straight from the database, searched, growing as it is scrolled.
+
+    private val _historyQuery = MutableStateFlow("")
+    val historyQuery: StateFlow<String> = _historyQuery.asStateFlow()
+    private val historyLimit = MutableStateFlow(HISTORY_PAGE)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val historyRows: StateFlow<List<com.kaivoflow.core.browser.HistoryEntry>> =
+        kotlinx.coroutines.flow.combine(_historyQuery.debounceQuery(), historyLimit) { q, n -> q to n }
+            .flatMapLatest { (q, n) -> libraryStore.searchHistory(q, n) }
+            .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun searchHistory(query: String) { _historyQuery.value = query; historyLimit.value = HISTORY_PAGE }
+    fun loadMoreHistory() { if (historyRows.value.size >= historyLimit.value) historyLimit.value += HISTORY_PAGE }
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun StateFlow<String>.debounceQuery() = kotlinx.coroutines.flow.flow {
+        emit(value)
+        drop(1).debounce(250).collect { emit(it) }
+    }.distinctUntilChanged()
+
+    // endregion
+
+    // region Home page monitor
+
+    /** Live readings for the home page: runs only while it is being collected (the home page is on screen). */
+    val monitor: kotlinx.coroutines.flow.Flow<com.kaivoflow.feature.browser.monitor.MonitorSnapshot> get() = browserMonitor.snapshots()
+    val pagesAlive: StateFlow<BrowserEngine.MemoryUse> get() = engine.memory
+
+    /** The last seven days from the history database: visits per day (oldest first), top sites, sites today. */
+    data class WeekUse(val pages: List<Int> = List(7) { 0 }, val topSites: List<Pair<String, Int>> = emptyList(), val sitesToday: Int = 0)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val weekUse: kotlinx.coroutines.flow.Flow<WeekUse> get() {
+        val midnight = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val start = midnight - 6 * 86_400_000L
+        return kotlinx.coroutines.flow.combine(
+            libraryStore.visitTimesSince(start),
+            libraryStore.topSitesSince(start, 5),
+            libraryStore.topSitesSince(midnight, 1_000),
+        ) { times, top, today ->
+            val perDay = IntArray(7)
+            times.forEach { t -> perDay[((t - start) / 86_400_000L).toInt().coerceIn(0, 6)]++ }
+            WeekUse(perDay.toList(), top, today.size)
+        }
+    }
+
+    /** Puts every page not on screen to sleep; they wake with their history when opened again. */
+    fun freeUpMemory() {
+        val n = engine.sleepAll()
+        System.gc()
+        emit(BrowserEvent.Message(if (n == 0) "Memory is already lean" else "Freed $n background page${if (n == 1) "" else "s"}: they reload when you open them"))
+    }
+
+    /** Adds [seconds] of time to the site on screen (not for private tabs or the home page). */
+    fun tickTimeOnSite(seconds: Long) {
+        val tab = currentTab ?: return
+        if (tab.incognito) return
+        val url = _pages.value[tab.id]?.url ?: return
+        if (!url.startsWith("http")) return
+        val host = UrlResolver.hostOf(url)?.removePrefix("www.") ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) { browserMonitor.addTime(host, seconds) }
+    }
+
+    fun copyText(text: String, what: String = "Link") { emit(BrowserEvent.Copy(text)); emit(BrowserEvent.Message("$what copied")) }
+
+    // endregion
     fun removeBookmark(url: String) = libraryStore.updateLibrary { it.copy(bookmarks = it.bookmarks.filterNot { b -> b.url == url }) }
 
     fun toggleSiteAdBlock() {
@@ -476,7 +585,7 @@ class BrowserViewModel @Inject constructor(
     fun printPage(launch: (android.webkit.WebView) -> Unit) { currentId?.let { engine.peek(it) }?.let(launch) }
 
     fun clearBrowsingData(history: Boolean, cookies: Boolean, cache: Boolean, storage: Boolean) {
-        if (history) libraryStore.updateLibrary { it.clearHistory() }
+        if (history) libraryStore.clearHistory()
         if (cookies) engine.clearCookies()
         if (cache) engine.clearCache()
         if (storage) engine.clearWebStorage()
@@ -489,7 +598,7 @@ class BrowserViewModel @Inject constructor(
             closeAllTabs(null)
         }
         engine.clearOnExit()
-        if (settings.value.clearHistoryOnExit) libraryStore.updateLibrary { it.clearHistory() }
+        if (settings.value.clearHistoryOnExit) libraryStore.clearHistory()
         emit(BrowserEvent.Exit)
     }
 
@@ -511,6 +620,19 @@ class BrowserViewModel @Inject constructor(
     // region Captured media & downloads
 
     fun setCaptureFilter(filter: CaptureFilter) { _captureFilter.value = filter }
+
+    /** Opens 🐻 Bear on [url] (the current page when null), with the browser's cookies and user agent for it. */
+    fun openBear(url: String? = null) {
+        val tab = currentTab
+        val target = url ?: currentPage()?.url.orEmpty()
+        val ctx = com.kaivoflow.feature.browser.plugins.BearContext(
+            url = target,
+            title = currentPage()?.title,
+            cookies = target.takeIf { it.startsWith("http") }?.let { engine.cookieFor(it, tab?.incognito == true) },
+            userAgent = tab?.let { engine.peek(it.id)?.settings?.userAgentString },
+        )
+        _sheet.value = BrowserSheet.Bear(ctx)
+    }
 
     fun removeCapture(url: String) { val id = currentId ?: return; _captures.update { it + (id to (it[id] ?: CaptureList()).remove(url)) } }
     fun clearCaptures() { val id = currentId ?: return; _captures.update { it - id } }
@@ -574,7 +696,7 @@ class BrowserViewModel @Inject constructor(
     /** The draft with both name choices filled in; the page title wins for videos and music (setting) or hash-like names. */
     private fun named(draft: DownloadDraft, pageTitle: String?, contentDisposition: String? = null): DownloadDraft {
         val urlName = MediaSniffer.fileName(draft.url, contentDisposition, draft.mime, null, preferTitle = false)
-        val titleName = pageTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") }?.let { MediaSniffer.fileName(draft.url, null, draft.mime, it, preferTitle = true) }
+        val titleName = MediaSniffer.usableTitle(pageTitle)?.let { MediaSniffer.fileName(draft.url, null, draft.mime, it, preferTitle = true) }
         val media = draft.kind == MediaKind.Video || draft.kind == MediaKind.Audio || draft.kind == MediaKind.Stream
         val useTitle = titleName != null && ((settings.value.useWebpageTitleAsFileName && media) || MediaSniffer.isMeaninglessName(urlName))
         return draft.copy(fileName = if (useTitle) titleName!! else urlName, titleName = titleName, urlName = urlName)
@@ -747,7 +869,6 @@ class BrowserViewModel @Inject constructor(
     // region EngineListener
 
     override fun onPageStarted(tabId: String, url: String) {
-        recordNavigation(tabId, url)
         if (_loginChip.value?.tabId == tabId) _loginChip.value = null
         val sameDocument = _pages.value[tabId]?.url?.substringBefore('#') == url.substringBefore('#')
         _pages.update { it + (tabId to (it[tabId] ?: PageState()).let { p -> p.copy(url = url, loading = true, progress = 10, favicon = if (sameDocument) p.favicon else null, blocked = 0, title = if (sameDocument) p.title else "") }) }
@@ -760,7 +881,7 @@ class BrowserViewModel @Inject constructor(
         val tab = _tabs.value.tabs.firstOrNull { it.id == tabId } ?: return
         // A fresh picture for the tab switcher once the page has drawn (a picture taken mid-load is blank).
         if (tabId == currentId) viewModelScope.launch { kotlinx.coroutines.delay(700); if (tabId == currentId) captureThumb(tabId) }
-        if (!tab.incognito) libraryStore.updateLibrary { it.visit(url, title.orEmpty(), System.currentTimeMillis()) }
+        if (!tab.incognito) libraryStore.visit(url, title.orEmpty(), System.currentTimeMillis())
         // The page's own "sign-in form here" report can arrive before onPageStarted on fast pages; check again now.
         val host = UrlResolver.hostOf(url)
         if (!tab.incognito && settings.value.autofillPasswords && host != null && _loginChip.value?.tabId != tabId && passwords.forHost(host).isNotEmpty()) {
@@ -777,7 +898,7 @@ class BrowserViewModel @Inject constructor(
         _tabs.update { s -> s.update(tabId) { it.copy(title = title) } }
         val tab = _tabs.value.tabs.firstOrNull { it.id == tabId }
         val url = _pages.value[tabId]?.url
-        if (tab?.incognito == false && url != null) libraryStore.updateLibrary { it.retitle(url, title) }
+        if (tab?.incognito == false && url != null) libraryStore.retitle(url, title)
     }
 
     override fun onFavicon(tabId: String, icon: Bitmap) {
@@ -796,10 +917,12 @@ class BrowserViewModel @Inject constructor(
         onMediaFoundKind(tabId, url, mime, kind, pageTitle)
     }
 
-    private fun onMediaFoundKind(tabId: String, url: String, mime: String?, kind: MediaKind, pageTitle: String? = null) {
+    internal fun onMediaFoundKind(tabId: String, pieceUrl: String, mime: String?, kind: MediaKind, pageTitle: String? = null) {
+        // A slice request (bytestart/byteend) stands for the whole file: offer that, once.
+        val url = MediaSniffer.wholeFile(pieceUrl)
         val s = settings.value
         val page = _pages.value[tabId]
-        val title = pageTitle?.takeIf { it.isNotBlank() } ?: page?.title
+        val title = MediaSniffer.usableTitle(pageTitle) ?: MediaSniffer.usableTitle(page?.title)
         val media = CapturedMedia(
             url = url,
             kind = kind,
@@ -820,7 +943,8 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
-    override fun onBlocked(tabId: String) {
+    override fun onBlocked(tabId: String, url: String) {
+        browserMonitor.onBlocked(url)
         _pages.update { it + (tabId to (it[tabId] ?: PageState()).let { p -> p.copy(blocked = p.blocked + 1) }) }
     }
 
@@ -838,11 +962,15 @@ class BrowserViewModel @Inject constructor(
             isBlob = isBlob,
             tabId = tabId,
         )
-        // A download opened in a new tab has no title of its own: use the page it came from.
-        val title = request.pageTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") && it != "about:blank" }
-            ?: popupOpener[tabId]?.let { _pages.value[it]?.title }
+        // A download opened in a new tab has no title of its own: use the page it came from. A link typed or opened
+        // straight in this tab has no page either: the title still shown is the previous page's, so none is used.
+        val direct = _pages.value[tabId]?.url == request.url
+        val fromOpener = popupOpener[tabId]?.let { _pages.value[it]?.title }?.takeIf { it.isNotBlank() }
+        val title = if (direct) fromOpener else request.pageTitle?.takeIf { it.isNotBlank() && !it.startsWith("http") && it != "about:blank" }
+            ?: fromOpener
             ?: _pages.value[tabId]?.title
-        showEditor(if (isBlob) draft else named(draft, title, request.contentDisposition))
+        if (!isBlob && torrents.installed && isTorrentFile(name, request.mime)) addTorrentFromUrl(request.url, request.userAgent, request.pageUrl)
+        else showEditor(if (isBlob) draft else named(draft, title, request.contentDisposition))
         // A download opened in a fresh blank tab leaves an empty tab behind; close it. A tab that was pointed
         // straight at the file goes back to where it was (or its start page), so it does not re-download on restore.
         val page = _pages.value[tabId]
@@ -867,13 +995,10 @@ class BrowserViewModel @Inject constructor(
     }
 
     override fun onNewWindow(tabId: String, userGesture: Boolean): String? {
-        val policy = com.kaivoflow.core.browser.SiteRules.effective(settings.value, UrlResolver.hostOf(_pages.value[tabId]?.url)).popups
-        if (policy == PopupPolicy.Block && !userGesture) {
-            emit(BrowserEvent.Message("Pop-up blocked"))
-            return null
-        }
+        // Asking and blocking are decided before this (popupDecision); here the pop-up is allowed. One opened
+        // without a tap goes to the background so it cannot take over the screen.
         val opener = _tabs.value.tabs.firstOrNull { it.id == tabId }
-        val background = policy == PopupPolicy.Ask && !userGesture
+        val background = !userGesture
         val id = newTab(url = "about:blank", incognito = opener?.incognito ?: false, select = !background, afterCurrent = true)
         popupOpener[id] = tabId
         // Its first address is checked against the pop-up rules before anything shows.
@@ -883,8 +1008,136 @@ class BrowserViewModel @Inject constructor(
         return id
     }
 
+    // region Pop-up control (1DM+ style)
+
+    /** A pop-up or jump waiting for the person's answer in the bar at the bottom. */
+    data class PopupAsk(val tabId: String, val url: String, val jump: Boolean, val fromHost: String?)
+
+    private val _popupAsk = MutableStateFlow<PopupAsk?>(null)
+    val popupAsk: StateFlow<PopupAsk?> = _popupAsk.asStateFlow()
+
+    private fun popupPolicy(tabId: String) = com.kaivoflow.core.browser.SiteRules.effective(settings.value, UrlResolver.hostOf(_pages.value[tabId]?.url)).popups
+
+    override fun popupDecision(tabId: String, userGesture: Boolean): com.kaivoflow.feature.browser.engine.PopupDecision {
+        val p = popupPolicy(tabId)
+        return when {
+            p.askPopups -> com.kaivoflow.feature.browser.engine.PopupDecision.Ask
+            p.blockPopups -> com.kaivoflow.feature.browser.engine.PopupDecision.Block
+            else -> com.kaivoflow.feature.browser.engine.PopupDecision.Open
+        }
+    }
+
+    override fun jumpDecision(tabId: String, url: String, userGesture: Boolean, tappedLink: Boolean): com.kaivoflow.feature.browser.engine.PopupDecision {
+        if (tappedLink) return com.kaivoflow.feature.browser.engine.PopupDecision.Open
+        val p = popupPolicy(tabId)
+        return when {
+            p.blockJumps -> com.kaivoflow.feature.browser.engine.PopupDecision.Block
+            p.askJumps -> com.kaivoflow.feature.browser.engine.PopupDecision.Ask
+            else -> com.kaivoflow.feature.browser.engine.PopupDecision.Open
+        }
+    }
+
+    override fun onPopupTarget(tabId: String, url: String, jump: Boolean, ask: Boolean) {
+        val from = UrlResolver.hostOf(_pages.value[tabId]?.url)
+        if (ask) { _popupAsk.value = PopupAsk(tabId, url, jump, from); return }
+        onBlocked(tabId, url)
+        emit(BrowserEvent.Message(if (jump) "Blocked a jump to ${UrlResolver.hostOf(url) ?: "another site"}" else "Pop-up blocked", "Open") { newTab(url, afterCurrent = true) })
+    }
+
+    /** The answer from the pop-up bar. [yes] opens it (in the background when asked); [closeCurrent] closes the page that asked. */
+    fun answerPopup(yes: Boolean, background: Boolean = false, closeCurrent: Boolean = false) {
+        val ask = _popupAsk.value ?: return
+        _popupAsk.value = null
+        if (!yes) { onBlocked(ask.tabId, ask.url); return }
+        if (ask.jump && !background && !closeCurrent) { openIn(ask.tabId, ask.url); return }
+        val incognito = _tabs.value.tabs.firstOrNull { it.id == ask.tabId }?.incognito ?: false
+        newTab(ask.url, incognito = incognito, select = !background, afterCurrent = true)
+        if (closeCurrent && _tabs.value.tabs.size > 1) closeTab(ask.tabId)
+    }
+
+    fun previewPopup() { _popupAsk.value?.let { _sheet.value = BrowserSheet.Preview(it.url, false) } }
+
+    /** A sensitive site (Request-OTR) waiting for "open privately" or "continue here". */
+    data class OtrAsk(val tabId: String, val url: String)
+
+    private val _otrAsk = MutableStateFlow<OtrAsk?>(null)
+    val otrAsk: StateFlow<OtrAsk?> = _otrAsk.asStateFlow()
+
+    override fun onRequestOtr(tabId: String, url: String) { _otrAsk.value = OtrAsk(tabId, url) }
+
+    /** [private] opens the site in a new private tab; otherwise it opens here and is not asked about again. */
+    fun answerOtr(private: Boolean) {
+        val ask = _otrAsk.value ?: return
+        _otrAsk.value = null
+        if (private) newTab(ask.url, incognito = true, afterCurrent = true)
+        else engine.continueWithoutOtr(ask.tabId, ask.url)
+    }
+
+    /** What the open page can read about the phone (the privacy check sheet). */
+    fun privacyCheck(onResult: (Map<String, String>) -> Unit) {
+        val id = currentTab?.id ?: return onResult(emptyMap())
+        engine.evaluate(id, com.kaivoflow.feature.browser.engine.FINGERPRINT_REPORT_JS) { raw ->
+            val map = runCatching {
+                val txt = org.json.JSONTokener(raw ?: "null").nextValue() as? String ?: "{}"
+                val o = org.json.JSONObject(txt)
+                o.keys().asSequence().associateWith { o.optString(it) }
+            }.getOrDefault(emptyMap())
+            onResult(map)
+        }
+    }
+
+    // endregion
+
+    // region 🦅 Hawk
+
+    val hawkStatus: StateFlow<Map<String, com.kaivoflow.feature.browser.engine.HawkStatus>> = engine.hawk.status
+
+    fun hawkStart() {
+        val id = currentId ?: return
+        dismissSheet()
+        engine.hawk.start(id, settings.value.hawkSpeed)
+    }
+
+    fun hawkStop() { currentId?.let(engine.hawk::stop) }
+    fun hawkCancel() { currentId?.let(engine.hawk::cancel) }
+    fun setHawkSpeed(speed: Int) {
+        settingsStore.update { it.copy(hawkSpeed = speed.coerceIn(0, 16)) }
+        currentId?.let { engine.hawk.setSpeed(it, speed) }
+    }
+    /** Media3 conversion of a finished download; runs on even when the downloads sheet closes. */
+    fun convertDownload(id: String, preset: com.kaivoflow.feature.browser.media.ConvertPreset) {
+        toast("Converting: ${preset.label}… (keep the app open)")
+        viewModelScope.launch {
+            runCatching { downloadEngine.convert(id, preset) {} }
+                .onSuccess { emit(BrowserEvent.Message("Converted: saved as a new download", "Show") { openSheet(BrowserSheet.Downloads) }) }
+                .onFailure { toast("Couldn't convert: ${it.message}") }
+        }
+    }
+
+    fun hawkDismiss() { currentId?.let(engine.hawk::dismiss) }
+
+    override fun onHawkDirect(tabId: String, url: String, title: String, pageUrl: String?) {
+        val kind = MediaSniffer.kindOf(url) ?: MediaKind.Video
+        requestDownload(CapturedMedia(url = url, kind = kind, fileName = MediaSniffer.fileName(url, pageTitle = null), pageUrl = pageUrl ?: currentPage()?.url, pageTitle = title.ifBlank { currentPage()?.title }))
+    }
+
+    override fun onHawkSaved(tabId: String, file: java.io.File, title: String, pageUrl: String?) {
+        viewModelScope.launch {
+            runCatching {
+                val ext = file.extension
+                // The page's title names the file when the playing frame knows none.
+                val name = title.ifBlank { _pages.value[tabId]?.title.orEmpty() }.ifBlank { "Recording" }
+                downloadEngine.addFinished(file, "${MediaSniffer.sanitize(name.take(120))}.$ext", MediaKind.Video, if (ext == "webm") "video/webm" else "video/mp4", pageUrl, pageUrl ?: "hawk:recording")
+            }.onSuccess { emit(BrowserEvent.Message("🦅 Recording saved to Downloads", "Show") { openSheet(BrowserSheet.Downloads) }) }
+                .onFailure { emit(BrowserEvent.Message("Could not save the recording: ${it.message}")) }
+            file.delete()
+        }
+    }
+
+    // endregion
+
     override fun onAdNavigationBlocked(tabId: String, url: String, popup: Boolean) {
-        onBlocked(tabId)
+        onBlocked(tabId, url)
         if (popup && _tabs.value.tabs.size > 1) {
             val wasSelected = currentId == tabId
             _tabs.update { it.close(tabId).copy(recentlyClosed = it.recentlyClosed) }
@@ -904,6 +1157,44 @@ class BrowserViewModel @Inject constructor(
         // own image/link menu would cover it.
         if (_rpaRecording.value?.tabId == tabId) { rpaRequest?.holdScript?.let { engine.evaluate(tabId, it) }; return }
         _sheet.value = BrowserSheet.LongPress(hit)
+    }
+
+    // region Split screen
+    private val _split = MutableStateFlow<String?>(null)
+    /** The tab shown in the second pane (null: no split). The current tab keeps the address bar. */
+    val split: StateFlow<String?> = _split.asStateFlow()
+
+    /** Shows the last used other tab (or a new one) beside the current tab. */
+    fun openSplit() {
+        val cur = currentTab ?: return
+        // The last used other tab with a real page (a start page has nothing to show in the second pane).
+        val other = _tabs.value.tabs
+            .filter { it.id != cur.id && it.incognito == cur.incognito && !UrlResolver.isInternal(_pages.value[it.id]?.url ?: it.url) && (_pages.value[it.id]?.url ?: it.url).startsWith("http") }
+            .maxByOrNull { it.lastActiveAt }?.id
+        if (other == null) { toast("Open another page in a tab first, then split the screen"); dismissSheet(); return }
+        _split.value = other
+        dismissSheet()
+    }
+
+    /** Moves the address bar to the other pane. */
+    fun swapSplit() {
+        val other = _split.value ?: return
+        val cur = currentId ?: return
+        selectTab(other)
+        _split.value = cur
+    }
+
+    fun closeSplit() { _split.value = null }
+    // endregion
+
+    override fun onElementPicked(tabId: String, hit: HitInfo) { _sheet.value = BrowserSheet.HideElement(hit) }
+
+    /** Shields › Hide something: the next tap on the page picks what to hide. */
+    fun pickElementToHide() {
+        val id = currentTab?.id ?: return
+        dismissSheet()
+        engine.startElementPicker(id)
+        toast("Tap what you want to hide")
     }
 
     override fun onShowFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) { _fullscreen.value = view to callback }
@@ -976,6 +1267,8 @@ class BrowserViewModel @Inject constructor(
     }
 
     override fun onExternalLink(tabId: String, url: String) {
+        // Magnet links download here when the Torrent plugin is in; without it they go to another app as before.
+        if (isMagnet(url) && torrents.installed) { addMagnet(url); return }
         when (com.kaivoflow.core.browser.SiteRules.effective(settings.value, UrlResolver.hostOf(_pages.value[tabId]?.url)).externalApps) {
             SitePermission.Allow -> launchExternal(url)
             SitePermission.Block -> fallbackFromIntent(tabId, url)
@@ -992,15 +1285,16 @@ class BrowserViewModel @Inject constructor(
     }
 
     override fun onRendererGone(tabId: String) {
-        emit(BrowserEvent.Message("This page stopped working and was closed", "Reload") {
-            _tabs.value.tabs.firstOrNull { it.id == tabId }?.let { engine.obtain(it) }
-        })
         _pages.update { it + (tabId to (it[tabId] ?: PageState()).copy(loading = false, progress = 100)) }
+        // A tab in the background is simply loaded again when it is opened; only the one on screen says so.
+        if (tabId != currentId) return
+        _tabs.value.tabs.firstOrNull { it.id == tabId }?.let { engine.obtain(it) }
+        emit(BrowserEvent.Message("This page ran out of memory and was loaded again"))
     }
 
     // endregion
 
-    private fun launchExternal(url: String) {
+    internal fun launchExternal(url: String) {
         val intent = if (url.startsWith("intent:")) runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull()
         else Intent(Intent.ACTION_VIEW, Uri.parse(url))
         if (intent == null) return
@@ -1019,287 +1313,11 @@ class BrowserViewModel @Inject constructor(
     }
 
     // region Tab groups
-
-    fun groupTabs(tabIds: List<String>, name: String = "") {
-        _tabs.update { it.createGroup(UUID.randomUUID().toString(), tabIds, name) }
-    }
-
-    fun addTabToGroup(tabId: String, groupId: String) = _tabs.update { it.addToGroup(tabId, groupId) }
-    fun removeTabFromGroup(tabId: String) = _tabs.update { it.removeFromGroup(tabId) }
-    fun renameGroup(groupId: String, name: String) = _tabs.update { it.renameGroup(groupId, name) }
-    fun recolorGroup(groupId: String, color: com.kaivoflow.core.browser.TabGroupColor) = _tabs.update { it.recolorGroup(groupId, color) }
-    fun ungroup(groupId: String) = _tabs.update { it.ungroup(groupId) }
-
-    fun closeGroup(groupId: String) {
-        val (next, closed) = _tabs.value.closeGroup(groupId)
-        _tabs.value = next
-        closed.forEach { engine.destroy(it) }
-        _pages.update { it - closed.toSet() }
-        _captures.update { it - closed.toSet() }
-        if (_tabs.value.tabs.isEmpty()) newTab(incognito = false)
-    }
-
-    fun newTabInGroup(groupId: String) {
-        val g = _tabs.value.group(groupId) ?: return
-        val id = newTab(incognito = g.incognito)
-        _tabs.update { it.addToGroup(id, groupId) }
-    }
-
-    /** Opens [url] in a new tab inside [groupId], or a new group when null. */
-    fun openInGroup(url: String, groupId: String?) {
-        dismissSheet()
-        val id = newTab(url, select = false, afterCurrent = true)
-        if (groupId != null) _tabs.update { it.addToGroup(id, groupId) }
-        else {
-            val current = currentId
-            groupTabs(listOfNotNull(current, id))
-        }
-        emit(BrowserEvent.Message("Opened in tab group", "Show") { selectTab(id) })
-    }
-
     // endregion
 
     // region Long press & page tools
-
-    fun runLongPress(item: com.kaivoflow.core.browser.LongPressItem, hit: HitInfo) {
-        val link = hit.linkUrl
-        val image = hit.imageUrl
-        val video = hit.videoUrl
-        val tabId = currentId
-        dismissSheet()
-        when (item) {
-            com.kaivoflow.core.browser.LongPressItem.OpenInDownloadEditor -> link?.let { requestDownloadOfLink(it, false) }
-            com.kaivoflow.core.browser.LongPressItem.Preview -> link?.let { _sheet.value = BrowserSheet.Preview(it, false) }
-            com.kaivoflow.core.browser.LongPressItem.PreviewNoImages -> link?.let { _sheet.value = BrowserSheet.Preview(it, true) }
-            com.kaivoflow.core.browser.LongPressItem.HideElement -> hideElement(hit, hit.chain.firstOrNull()?.selector)
-            com.kaivoflow.core.browser.LongPressItem.HideElementPanel -> _sheet.value = BrowserSheet.HideElement(hit)
-            com.kaivoflow.core.browser.LongPressItem.OpenInApp -> link?.let { launchExternal(it) }
-            com.kaivoflow.core.browser.LongPressItem.OpenInNewTab -> link?.let { newTab(it, select = !settings.value.openLinksInBackground, afterCurrent = true) }
-            com.kaivoflow.core.browser.LongPressItem.OpenInBackgroundTab -> link?.let {
-                newTab(it, select = false, afterCurrent = true)
-                emit(BrowserEvent.Message("Opened in background", "Show") { _tabs.value.tabs.lastOrNull { t -> t.url == it }?.let { t -> selectTab(t.id) } })
-            }
-            com.kaivoflow.core.browser.LongPressItem.OpenInPrivateTab -> link?.let { newTab(it, incognito = true) }
-            com.kaivoflow.core.browser.LongPressItem.OpenInGroup -> link?.let { _sheet.value = BrowserSheet.GroupPicker(it, null) }
-            com.kaivoflow.core.browser.LongPressItem.CopyLinkText -> (hit.linkText ?: link)?.let { emit(BrowserEvent.Copy(it)); emit(BrowserEvent.Message("Copied")) }
-            com.kaivoflow.core.browser.LongPressItem.CopyLink -> link?.let { emit(BrowserEvent.Copy(it)); emit(BrowserEvent.Message("Link copied")) }
-            com.kaivoflow.core.browser.LongPressItem.ShareLink -> link?.let { share(it, hit.linkText) }
-            com.kaivoflow.core.browser.LongPressItem.DownloadVideo -> {
-                val src = video?.takeIf { it.startsWith("http") }
-                if (src != null) requestDownloadOfLink(src, false)
-                else { emit(BrowserEvent.Message("This video streams in pieces; pick it from Files found")); openSheet(BrowserSheet.Captured) }
-            }
-            com.kaivoflow.core.browser.LongPressItem.PlayVideoFullscreen -> tabId?.let { engine.evaluate(it, com.kaivoflow.feature.browser.engine.PageScripts.video("v.scrollIntoView({block: 'center'}); v.play();")); emit(BrowserEvent.Message("Playing — tap the video's full-screen button for the video tools")) }
-            com.kaivoflow.core.browser.LongPressItem.CopyVideoLink -> video?.let { emit(BrowserEvent.Copy(it)); emit(BrowserEvent.Message("Video link copied")) }
-            com.kaivoflow.core.browser.LongPressItem.PreviewImage -> image?.let { _sheet.value = BrowserSheet.Preview(it, false) }
-            com.kaivoflow.core.browser.LongPressItem.ViewImage -> image?.let { newTab(it, afterCurrent = true) }
-            com.kaivoflow.core.browser.LongPressItem.DownloadImage -> image?.let { if (it.startsWith("data:")) saveDataImage(it) else requestDownloadOfLink(it, true) }
-            com.kaivoflow.core.browser.LongPressItem.SearchByImage -> image?.takeIf { it.startsWith("http") }?.let { newTab("https://www.google.com/searchbyimage?image_url=" + Uri.encode(it) + "&client=app", afterCurrent = true) }
-            com.kaivoflow.core.browser.LongPressItem.CopyImageLink -> image?.let { emit(BrowserEvent.Copy(it)); emit(BrowserEvent.Message("Image link copied")) }
-            com.kaivoflow.core.browser.LongPressItem.ShareImageLink -> image?.let { share(it, null) }
-            com.kaivoflow.core.browser.LongPressItem.ShareImage -> image?.let { shareImage(it) }
-            com.kaivoflow.core.browser.LongPressItem.OpenInGoogleLens -> image?.takeIf { it.startsWith("http") }?.let { newTab("https://lens.google.com/uploadbyurl?url=" + Uri.encode(it), afterCurrent = true) }
-            com.kaivoflow.core.browser.LongPressItem.UnmaskMedia -> tabId?.let { engine.evaluate(it, com.kaivoflow.feature.browser.engine.PageScripts.revealAt()) }
-        }
-    }
-
-    fun saveLongPressMenu(order: List<com.kaivoflow.core.browser.LongPressItem>, hidden: Set<com.kaivoflow.core.browser.LongPressItem>) {
-        settingsStore.update { it.copy(longPressOrder = order.map { i -> i.name }, longPressHidden = hidden.map { i -> i.name }.toSet()) }
-    }
-
-    fun resetLongPressMenu() = settingsStore.update { it.copy(longPressOrder = emptyList(), longPressHidden = emptySet()) }
-
-    /** Hides the element now and remembers it for the site (as a cosmetic rule). */
-    fun hideElement(hit: HitInfo, selector: String?) {
-        dismissSheet()
-        val sel = selector ?: return
-        val host = UrlResolver.hostOf(hit.pageUrl) ?: return
-        currentId?.let { engine.evaluate(it, com.kaivoflow.feature.browser.engine.PageScripts.hideSelector(sel)) }
-        adBlockRepo.hideOnSite(host, sel)
-        emit(BrowserEvent.Message("Hidden on $host", "Undo") {
-            settingsStore.update { s -> s.copy(customBlockRules = s.customBlockRules.lines().filterNot { it.trim() == "$host##$sel" }.joinToString("\n")) }
-            currentId?.let { engine.peek(it)?.reload() }
-        })
-    }
-
-    /** Media mask for the current tab (instant) or the whole site (remembered). */
-    fun toggleMask() {
-        val id = currentId ?: return
-        val on = !engine.isMaskOn(id)
-        if (on && !settings.value.mediaMask) settingsStore.update { it.copy(mediaMask = true) }
-        engine.setMaskForTab(id, on)
-        _maskTick.update { it + 1 }
-        emit(BrowserEvent.Message(if (on) "Media mask on" else "Media mask off for this tab"))
-    }
-
-    fun toggleMaskForSite() {
-        val host = UrlResolver.hostOf(currentPage()?.url) ?: return
-        val excepted = com.kaivoflow.core.browser.AdBlocker.isListed(host, settings.value.maskExceptions)
-        settingsStore.update { it.copy(maskExceptions = if (excepted) it.maskExceptions - host else it.maskExceptions + host) }
-        currentId?.let { engine.setMaskForTab(it, excepted) }
-        _maskTick.update { it + 1 }
-        emit(BrowserEvent.Message(if (excepted) "Media mask on for $host" else "Media never masked on $host"))
-    }
-
-    private val _maskTick = MutableStateFlow(0)
+    internal val _maskTick = MutableStateFlow(0)
     val maskTick: StateFlow<Int> = _maskTick.asStateFlow()
-    fun isMaskOn(): Boolean = currentId?.let(engine::isMaskOn) ?: false
-
-    /** Collects every file link on the page into the captured list. */
-    fun grabPageFiles() {
-        val id = currentId ?: return
-        dismissSheet()
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PageScripts.GRAB_ALL) { raw ->
-            val arr = runCatching { org.json.JSONArray(org.json.JSONTokener(raw ?: "\"[]\"").nextValue() as String) }.getOrNull() ?: return@evaluate
-            val s = settings.value
-            val custom = com.kaivoflow.core.browser.CustomExtensions.parse(s.customCaptureExtensions)
-            var added = 0
-            for (i in 0 until arr.length()) {
-                val pair = arr.optJSONArray(i) ?: continue
-                val url = pair.optString(0)
-                val tag = pair.optString(1)
-                val mime = when (tag) { "video" -> "video/*"; "audio" -> "audio/*"; "img" -> "image/*"; else -> null }
-                val kind = MediaSniffer.shouldCapture(url, mime, com.kaivoflow.core.browser.MediaKind.entries.toSet() - com.kaivoflow.core.browser.MediaKind.Other, custom) ?: continue
-                val before = _captures.value[id]?.count ?: 0
-                onMediaFoundKind(id, url, mime, kind)
-                if ((_captures.value[id]?.count ?: 0) > before) added++
-            }
-            emit(BrowserEvent.Message(if (added > 0) "$added files found" else "No new files on this page"))
-            openSheet(BrowserSheet.Captured)
-        }
-    }
-
-    fun openReader() {
-        val id = currentId ?: return
-        val url = currentPage()?.url ?: return
-        dismissSheet()
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PageScripts.READER_EXTRACT) { raw ->
-            val json = runCatching { org.json.JSONObject(org.json.JSONTokener(raw ?: "\"{}\"").nextValue() as String) }.getOrNull()
-            val parts = json?.optJSONArray("parts")
-            if (json == null || parts == null || parts.length() == 0) { emit(BrowserEvent.Message("No article found on this page")); return@evaluate }
-            val blocks = (0 until parts.length()).mapNotNull { i -> parts.optJSONObject(i)?.let { it.optString("t") to it.optString("v") } }
-            _sheet.value = BrowserSheet.Reader(ReaderArticle(json.optString("title"), json.optString("site"), json.optString("image").takeIf { it.startsWith("http") }, blocks, url))
-        }
-    }
-
-    fun readAloud() {
-        val id = currentId ?: return
-        dismissSheet()
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PageScripts.PAGE_TEXT) { raw ->
-            val text = runCatching { org.json.JSONTokener(raw ?: "\"\"").nextValue() as String }.getOrNull().orEmpty()
-            if (text.isBlank()) emit(BrowserEvent.Message("Nothing to read on this page")) else emit(BrowserEvent.Speak(text))
-        }
-    }
-
-    fun stopReading() = emit(BrowserEvent.Speak(null))
-    fun speakText(text: String) = emit(BrowserEvent.Speak(text))
-
-    /** Fetches each page, finds every file it links to and lists them in Files found. */
-    fun grabUrls(urls: List<String>, done: () -> Unit) {
-        val id = currentId ?: return done()
-        val ua = currentTab?.let { engine.peek(it.id)?.settings?.userAgentString } ?: "Mozilla/5.0 (Android)"
-        viewModelScope.launch {
-            val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val attr = Regex("(?:href|src|data-src|content)\\s*=\\s*[\"']([^\"'#]+)[\"']", RegexOption.IGNORE_CASE)
-                urls.flatMap { page ->
-                    runCatching {
-                        val conn = java.net.URL(page).openConnection() as java.net.HttpURLConnection
-                        conn.connectTimeout = 10_000; conn.readTimeout = 15_000
-                        conn.setRequestProperty("User-Agent", ua)
-                        engine.cookieFor(page)?.let { conn.setRequestProperty("Cookie", it) }
-                        val html = conn.inputStream.use { it.readBytes().decodeToString() }
-                        attr.findAll(html).map { m -> com.kaivoflow.core.browser.HlsParser.run { java.net.URI(page).resolve(m.groupValues[1].trim().replace(" ", "%20")).toString() } to page }.toList()
-                    }.getOrDefault(emptyList())
-                }
-            }
-            val all = com.kaivoflow.core.browser.MediaKind.entries.toSet() - com.kaivoflow.core.browser.MediaKind.Other - com.kaivoflow.core.browser.MediaKind.Image
-            var added = 0
-            found.distinctBy { it.first }.forEach { (url, _) ->
-                val kind = MediaSniffer.shouldCapture(url, null, all) ?: return@forEach
-                val before = _captures.value[id]?.count ?: 0
-                onMediaFoundKind(id, url, null, kind)
-                if ((_captures.value[id]?.count ?: 0) > before) added++
-            }
-            done()
-            emit(BrowserEvent.Message(if (added > 0) "$added files found on ${urls.size} page(s)" else "No files found"))
-            if (added > 0) openSheet(BrowserSheet.Captured)
-        }
-    }
-
-    /** Saves the page as a web archive that opens offline. */
-    fun savePage(dir: java.io.File) {
-        val id = currentId ?: return
-        val page = currentPage() ?: return
-        dismissSheet()
-        dir.mkdirs()
-        val name = MediaSniffer.sanitize(page.title.ifBlank { UrlResolver.hostOf(page.url) ?: "page" }).take(80) + "-" + System.currentTimeMillis() + ".mht"
-        engine.peek(id)?.saveWebArchive(java.io.File(dir, name).absolutePath, false) { path ->
-            emit(BrowserEvent.Message(if (path != null) "Page saved for offline reading" else "Couldn't save this page", if (path != null) "Saved pages" else null) {
-                openSheet(BrowserSheet.Library(showHistory = false, saved = true))
-            })
-        }
-    }
-
-    fun bookmarkAllTabs() {
-        val now = System.currentTimeMillis()
-        val pages = _tabs.value.tabs.filterNot { it.incognito }.mapNotNull { t -> _pages.value[t.id]?.takeUnless { it.isStartPage } }
-        libraryStore.updateLibrary { lib -> pages.fold(lib) { acc, p -> if (acc.isBookmarked(p.url)) acc else acc.toggleBookmark(p.url, p.title, now) } }
-        dismissSheet()
-        emit(BrowserEvent.Message("${pages.size} tabs bookmarked"))
-    }
-
-    fun openLinksFromClipboard(text: String?) {
-        dismissSheet()
-        val links = Regex("https?://[^\\s\"'<>]+").findAll(text.orEmpty()).map { it.value.trimEnd('.', ',', ')') }.distinct().take(30).toList()
-        if (links.isEmpty()) { emit(BrowserEvent.Message("No links in the clipboard")); return }
-        links.forEach { newTab(it, select = false, afterCurrent = true) }
-        emit(BrowserEvent.Message("Opened ${links.size} tabs", "Tabs") { openSheet(BrowserSheet.Tabs) })
-    }
-
-    fun addToHomeScreen() {
-        val page = currentPage()?.takeUnless { it.isStartPage } ?: return
-        dismissSheet()
-        emit(BrowserEvent.PinShortcut(page.url, page.title.ifBlank { UrlResolver.hostOf(page.url) ?: "Page" }))
-    }
-
-    fun videoCommand(js: String, callback: ((String?) -> Unit)? = null) {
-        val id = currentId ?: return
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PageScripts.video(js), callback)
-    }
-
-    fun downloadCurrentVideo() {
-        videoCommand("") { raw ->
-            val src = runCatching { org.json.JSONObject(org.json.JSONTokener(raw ?: "\"{}\"").nextValue() as String).optString("src") }.getOrNull()
-            if (src != null && src.startsWith("http")) requestDownloadOfLink(src, false)
-            else { onHideFullscreen(); openSheet(BrowserSheet.Captured) }
-        }
-    }
-
-    private fun saveDataImage(dataUrl: String) {
-        viewModelScope.launch {
-            val mime = dataUrl.substringAfter("data:").substringBefore(';')
-            downloads.saveDataUrl(dataUrl, "image-${System.currentTimeMillis()}." + (MediaSniffer.extensionForMime(mime) ?: "png"), mime, settings.value)
-                .onSuccess { emit(BrowserEvent.Message("Saved to $it")) }
-        }
-    }
-
-    private fun shareImage(url: String) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val result = runCatching {
-                val dir = java.io.File(shareDir ?: return@launch, "").apply { mkdirs() }
-                val ext = MediaSniffer.extensionOf(url) ?: "jpg"
-                val file = java.io.File(dir, "image-${System.currentTimeMillis()}.$ext")
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.setRequestProperty("User-Agent", currentTab?.let { engine.peek(it.id)?.settings?.userAgentString } ?: "Mozilla/5.0")
-                engine.cookieFor(url)?.let { conn.setRequestProperty("Cookie", it) }
-                conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
-                file to (conn.contentType ?: "image/*")
-            }
-            result.onSuccess { (file, mime) -> shareProvider?.invoke(file)?.let { uri -> emit(BrowserEvent.ShareFile(uri, mime)) } }
-                .onFailure { emit(BrowserEvent.Message("Couldn't share the image")) }
-        }
-    }
-
     /** Set by the screen: where shared files go and how they become content URIs. */
     var shareDir: java.io.File? = null
     var shareProvider: ((java.io.File) -> Uri?)? = null
@@ -1307,67 +1325,6 @@ class BrowserViewModel @Inject constructor(
     // endregion
 
     // region Site settings
-
-    fun currentHost(): String? = UrlResolver.hostOf(currentPage()?.url)
-
-    fun openSitePanel() { currentHost()?.let { openSheet(BrowserSheet.Site(it)) } }
-
-    /** Changes [host]'s own rule; open tabs on that site pick it up straight away. */
-    fun updateSiteRule(host: String, reload: Boolean = true, change: (com.kaivoflow.core.browser.SiteRule) -> com.kaivoflow.core.browser.SiteRule) {
-        settingsStore.update { it.copy(siteRules = com.kaivoflow.core.browser.SiteRules.upsert(it.siteRules, host, change)) }
-        // The engine sees the new settings on the next frame; re-apply then.
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(60)
-            _tabs.value.tabs.filter { t -> UrlResolver.hostOf(_pages.value[t.id]?.url)?.let { h -> h == host || h.endsWith(".$host") } == true }
-                .forEach { engine.refreshSite(it.id, reload && it.id == currentId) }
-        }
-    }
-
-    fun resetSite(host: String) {
-        settingsStore.update { it.copy(siteRules = com.kaivoflow.core.browser.SiteRules.remove(it.siteRules, host), adBlockWhitelist = it.adBlockWhitelist - host, maskExceptions = it.maskExceptions - host) }
-        currentId?.let { id -> viewModelScope.launch { kotlinx.coroutines.delay(60); engine.refreshSite(id, true) } }
-        emit(BrowserEvent.Message("$host uses your normal settings again"))
-    }
-
-    fun setSiteAdBlock(host: String, on: Boolean) {
-        settingsStore.update { it.copy(adBlockWhitelist = if (on) it.adBlockWhitelist - host else it.adBlockWhitelist + host) }
-        currentId?.let { engine.peek(it)?.reload() }
-    }
-
-    fun setSiteMask(host: String, on: Boolean) {
-        settingsStore.update { it.copy(maskExceptions = if (on) it.maskExceptions - host else it.maskExceptions + host) }
-        currentId?.let { engine.setMaskForTab(it, on) }
-        _maskTick.update { it + 1 }
-    }
-
-    fun clearSiteCookies(host: String) {
-        val n = engine.clearSiteCookies(host, currentTab?.incognito == true)
-        emit(BrowserEvent.Message(if (n > 0) "Removed $n cookies for $host — you may be signed out" else "No cookies stored for $host"))
-    }
-
-    fun clearSiteData(host: String) {
-        clearSiteCookies(host)
-        currentId?.let { engine.evaluate(it, "try{localStorage.clear();sessionStorage.clear();indexedDB.databases&&indexedDB.databases().then(function(l){l.forEach(function(d){indexedDB.deleteDatabase(d.name);});});}catch(e){}") }
-        currentId?.let { engine.peek(it)?.reload() }
-    }
-
-    /** Cookies of the current site as a cookies.txt file (for yt-dlp, curl, another browser). */
-    fun exportSiteCookies(host: String) {
-        val url = currentPage()?.url ?: "https://$host/"
-        val header = engine.cookieFor(url, currentTab?.incognito == true)
-        if (header.isNullOrBlank()) { emit(BrowserEvent.Message("No cookies to export for $host")); return }
-        val list = com.kaivoflow.core.browser.CookieFile.fromHeader(host, header, System.currentTimeMillis() / 1000)
-        emit(BrowserEvent.ShareText(com.kaivoflow.core.browser.CookieFile.toNetscape(list), "cookies-$host.txt", "text/plain"))
-    }
-
-    fun importCookies(text: String) {
-        val list = com.kaivoflow.core.browser.CookieFile.parse(text)
-        if (list.isEmpty()) { emit(BrowserEvent.Message("No cookies found in that file")); return }
-        val n = engine.importCookies(list)
-        val hosts = com.kaivoflow.core.browser.CookieFile.hosts(list)
-        emit(BrowserEvent.Message("Imported $n cookies for ${hosts.size} site(s)", "Reload") { currentId?.let { engine.peek(it)?.reload() } })
-    }
-
     // endregion
 
     // region Passwords
@@ -1388,56 +1345,9 @@ class BrowserViewModel @Inject constructor(
         if (logins.isNotEmpty()) _loginChip.value = LoginChip(tabId, host, logins)
     }
 
-    fun savePassword(host: String, username: String, password: String) {
-        passwords.save(host, username, password)
-        dismissSheet()
-        emit(BrowserEvent.Message("Password saved for $host", "Passwords") { openSheet(BrowserSheet.Passwords) })
-    }
-
-    fun neverSaveFor(host: String) {
-        settingsStore.update { it.copy(neverSavePasswordSites = it.neverSavePasswordSites + host) }
-        dismissSheet()
-    }
-
-    fun dismissLoginChip() { _loginChip.value = null }
-
-    /** Asks for the screen lock first when the person wants that, then runs [action]. Unlocked for 5 minutes. */
-    fun withUnlock(reason: String, action: () -> Unit) {
-        if (!settings.value.lockPasswords || System.currentTimeMillis() < unlockedUntil) { action(); return }
-        emit(BrowserEvent.Authenticate(reason) { ok -> if (ok) { unlockedUntil = System.currentTimeMillis() + 5 * 60_000; action() } })
-    }
-
-    fun fillLogin(login: com.kaivoflow.core.browser.SavedLogin) {
-        val chip = _loginChip.value
-        val tabId = chip?.tabId ?: currentId ?: return
-        withUnlock("Fill your password for ${login.host}") {
-            engine.fillLogin(tabId, login, submit = settings.value.autoSubmitLogin) { r -> if (r?.contains("none") == true) emit(BrowserEvent.Message("No sign-in box found on this page")) }
-            passwords.markUsed(login.id)
-            _loginChip.value = null
-        }
-    }
-
-    fun suggestPassword() {
-        val id = currentId ?: return
-        val pw = com.kaivoflow.core.browser.LoginVault.generate()
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PrivacyScripts.fillNewPassword(pw)) { r ->
-            val n = r?.trim('"')?.toIntOrNull() ?: 0
-            if (n == 0) emit(BrowserEvent.Message("No password box on this page"))
-            else { emit(BrowserEvent.Copy(pw)); emit(BrowserEvent.Message("Strong password filled and copied — it's saved when you sign up")) }
-        }
-        dismissSheet()
-    }
-
     // endregion
 
     // region Video, background play & picture-in-picture
-
-    /** The app went to the background: without background play, the page's media pauses like in other browsers. */
-    fun onAppBackground(inPip: Boolean) {
-        if (inPip || settings.value.backgroundPlay || com.kaivoflow.feature.browser.floating.FloatingBrowserService.floatingTab.value != null) return
-        engine.pauseAllMedia()
-    }
-
     /** Set by the screen: shows or updates the media notification. */
     var mediaNotifier: ((title: String, site: String, playing: Boolean) -> Unit)? = null
 
@@ -1449,80 +1359,12 @@ class BrowserViewModel @Inject constructor(
         mediaNotifier?.invoke(title.ifBlank { _pages.value[tabId]?.title.orEmpty() }, if (tab.incognito) "Private tab" else UrlResolver.hostOf(_pages.value[tabId]?.url).orEmpty(), playing)
     }
 
-    fun toggleBackgroundPlay() {
-        val on = !settings.value.backgroundPlay
-        settingsStore.update { it.copy(backgroundPlay = on) }
-        emit(BrowserEvent.Message(if (on) "Background play on: videos and music keep playing when you leave the app" else "Background play off"))
-        currentId?.let { id -> viewModelScope.launch { kotlinx.coroutines.delay(100); engine.peek(id)?.reload() } }
-    }
-
-    /** Picture-in-picture: the full-screen video, or the page's main video stretched over the page. */
-    fun requestPip() {
-        dismissSheet()
-        val id = currentId ?: return
-        engine.mediaTab = id
-        engine.evaluate(id, com.kaivoflow.feature.browser.engine.PrivacyScripts.MEDIA_STATE) { raw ->
-            val o = parseJson(raw)
-            if (o == null || !o.optBoolean("video")) { emit(BrowserEvent.Message("No video on this page")); return@evaluate }
-            val ratio = if (o.optInt("w") > 0 && o.optInt("h") > 0) o.optInt("w").toFloat() / o.optInt("h") else 16f / 9
-            if (_fullscreen.value == null) {
-                engine.evaluate(id, com.kaivoflow.feature.browser.engine.PrivacyScripts.VIDEO_FILL_ON)
-                _pipFill.value = true
-            }
-            emit(BrowserEvent.EnterPip(ratio))
-        }
-    }
-
-    fun onPipChanged(inPip: Boolean) {
-        if (!inPip && _pipFill.value) {
-            _pipFill.value = false
-            currentId?.let { engine.evaluate(it, com.kaivoflow.feature.browser.engine.PrivacyScripts.VIDEO_FILL_OFF) }
-        }
-    }
-
-    fun mediaCommand(command: String) { (engine.mediaTab ?: currentId)?.let { engine.evaluate(it, com.kaivoflow.feature.browser.engine.PrivacyScripts.media(command)) } }
-
     // endregion
 
     // region Screenshot, QR, backup
-
-    fun screenshot() {
-        dismissSheet()
-        val id = currentId ?: return
-        val bmp = engine.capture(id) ?: run { emit(BrowserEvent.Message("Nothing to capture yet")); return }
-        val name = MediaSniffer.sanitize(currentPage()?.title?.ifBlank { null } ?: currentHost() ?: "page").take(60) + "-" + System.currentTimeMillis() + ".png"
-        emit(BrowserEvent.SaveImage(bmp, name))
-    }
-
-    fun showQr() {
-        val page = currentPage()?.takeUnless { it.isStartPage } ?: return
-        openSheet(BrowserSheet.Qr(page.url, page.title.ifBlank { currentHost().orEmpty() }))
-    }
-
-    fun scanQr() { dismissSheet(); emit(BrowserEvent.ScanQr) }
-
-    fun onQrScanned(text: String?) {
-        if (text.isNullOrBlank()) { emit(BrowserEvent.Message("No QR code found — try again closer and steadier")); return }
-        if (text.startsWith("http://") || text.startsWith("https://")) newTab(text, afterCurrent = true)
-        else openSheet(BrowserSheet.QrResult(text))
-    }
-
-    fun searchText(text: String) {
-        dismissSheet()
-        val tab = currentTab
-        val engineChoice = if (tab?.incognito == true) settings.value.incognitoSearchEngine else settings.value.searchEngine
-        newTab(UrlResolver.search(text, engineChoice, settings.value.customSearchUrl), afterCurrent = true)
-    }
-
     // endregion
 
-    // region Automation: site scripts & recorder
-
-    /** A recording in progress: the tab it watches and the steps so far. */
-    data class RecordingSession(val tabId: String, val startUrl: String, val steps: List<com.kaivoflow.core.browser.RpaStep>, val extractNext: Boolean = false)
-
-    private val _recording = MutableStateFlow<RecordingSession?>(null)
-    val recording: StateFlow<RecordingSession?> = _recording.asStateFlow()
+    // region Automation: site scripts
 
     fun scriptsHere(): List<com.kaivoflow.core.browser.SiteScript> = scriptHost.scriptsFor(currentPage()?.url)
 
@@ -1536,16 +1378,6 @@ class BrowserViewModel @Inject constructor(
     fun reloadForScripts() { currentId?.let { engine.peek(it)?.reload() } }
 
     override fun onScriptToast(tabId: String, text: String) = emit(BrowserEvent.Message(text))
-
-    fun startRecording() {
-        val id = currentId ?: return
-        val url = currentPage()?.url?.takeIf { it.startsWith("http") } ?: run { emit(BrowserEvent.Message("Open the website to automate first, then start recording")); return }
-        dismissSheet()
-        scriptHost.recordingTab = id
-        _recording.value = RecordingSession(id, url, listOf(com.kaivoflow.core.browser.RpaStep(com.kaivoflow.core.browser.RpaAction.Open, url = url)))
-        engine.evaluate(id, com.kaivoflow.feature.browser.scripts.RpaScripts.RECORDER)
-        emit(BrowserEvent.Message("Recording: use the page normally. Every tap and text is saved as a step."))
-    }
 
     // region Recording for the RPA studio
 
@@ -1618,67 +1450,8 @@ class BrowserViewModel @Inject constructor(
     // endregion
 
     override fun onRecordedStep(tabId: String, json: String) {
-        if (rpaRequest != null && _rpaRecording.value?.tabId == tabId) { onRpaStep(json); return }
-        val session = _recording.value ?: return
-        if (session.tabId != tabId) return
-        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
-        val action = runCatching { com.kaivoflow.core.browser.RpaAction.valueOf(o.optString("action")) }.getOrNull() ?: return
-        val step = com.kaivoflow.core.browser.RpaStep(
-            action = action, selector = o.optString("selector"), xpath = o.optString("xpath"), text = o.optString("text"),
-            value = o.optString("value"), fromVault = o.optBoolean("fromVault"),
-        )
-        _recording.value = session.copy(steps = com.kaivoflow.core.browser.RecordingRules.add(session.steps, step), extractNext = false)
+        if (rpaRequest != null && _rpaRecording.value?.tabId == tabId) onRpaStep(json)
     }
-
-    private fun recordNavigation(tabId: String, url: String) {
-        val session = _recording.value ?: return
-        if (session.tabId != tabId || !url.startsWith("http")) return
-        _recording.value = session.copy(steps = com.kaivoflow.core.browser.RecordingRules.add(session.steps, com.kaivoflow.core.browser.RpaStep(com.kaivoflow.core.browser.RpaAction.Open, url = url)))
-    }
-
-    fun recordWait(seconds: Int) {
-        val s = _recording.value ?: return
-        _recording.value = s.copy(steps = s.steps + com.kaivoflow.core.browser.RpaStep(com.kaivoflow.core.browser.RpaAction.Wait, waitMs = seconds * 1000L))
-    }
-
-    /** The next tap reads the element's text instead of tapping it. */
-    fun recordExtractNext() {
-        val s = _recording.value ?: return
-        _recording.value = s.copy(extractNext = true)
-        engine.evaluate(s.tabId, com.kaivoflow.feature.browser.scripts.RpaScripts.setMode("extract"))
-        emit(BrowserEvent.Message("Tap the text you want to read"))
-    }
-
-    fun recordUndo() { val s = _recording.value ?: return; if (s.steps.size > 1) _recording.value = s.copy(steps = s.steps.dropLast(1)) }
-
-    fun stopRecording(name: String?) {
-        val s = _recording.value ?: return
-        _recording.value = null
-        scriptHost.recordingTab = null
-        engine.evaluate(s.tabId, com.kaivoflow.feature.browser.scripts.RpaScripts.STOP)
-        if (name == null) { emit(BrowserEvent.Message("Recording discarded")); return }
-        val rec = com.kaivoflow.core.browser.Recording(
-            id = UUID.randomUUID().toString(), name = name.ifBlank { "Automation " + (UrlResolver.hostOf(s.startUrl) ?: "") },
-            startUrl = s.startUrl, steps = s.steps.drop(1).let { if (it.firstOrNull()?.action == com.kaivoflow.core.browser.RpaAction.Open && it.first().url == s.startUrl) it.drop(1) else it },
-            createdAt = System.currentTimeMillis(),
-        )
-        recordings.save(rec)
-        emit(BrowserEvent.Message("Saved \"${rec.name}\" with ${rec.steps.size} steps", "Open") { openSheet(BrowserSheet.Automation(1)) })
-    }
-
-    /** Plays a recording in a new tab you can watch. */
-    fun runRecording(rec: com.kaivoflow.core.browser.Recording) {
-        dismissSheet()
-        val tab = newTab(rec.startUrl, select = true, afterCurrent = true)
-        runner.run(rec, tab) { log -> emit(BrowserEvent.Message(if (log.ok) "\"${rec.name}\" finished" + (log.extracted.firstOrNull()?.let { ": ${it.take(60)}" } ?: "") else "\"${rec.name}\": ${log.message}", if (log.extracted.isNotEmpty()) "Copy" else null) { emit(BrowserEvent.Copy(log.extracted.joinToString("\n"))) }) }
-    }
-
-    fun runRecordingInBackground(rec: com.kaivoflow.core.browser.Recording) {
-        runner.run(rec, null) { log -> emit(BrowserEvent.Message((if (log.ok) "Done in background: " else "Failed in background: ") + rec.name + " · " + log.message)) }
-        emit(BrowserEvent.Message("Running \"${rec.name}\" in the background"))
-    }
-
-    fun stopRun() = runner.stop()
 
     /** The tab that can float (a web page, not the start page). */
     fun floatableTab(): String? = currentTab?.id?.takeIf { currentPage()?.isStartPage == false }
@@ -1688,111 +1461,21 @@ class BrowserViewModel @Inject constructor(
     // endregion
 
     // region Developer tools
-
-    /** Runs a page script for the developer tools and hands back its string result (unquoted). */
-    fun devRun(script: String, callback: (String) -> Unit = {}) {
-        val id = currentId ?: return callback("")
-        engine.evaluate(id, script) { raw -> callback(unquote(raw)) }
-    }
-
-    fun devConsole(code: String, callback: (String) -> Unit) = devRun(com.kaivoflow.feature.browser.engine.DevScripts.run(code), callback)
-
-    fun devTabId(): String? = currentId
-
-    /** Response headers of the current page (a fresh request with the page's cookies). */
-    fun devHeaders(callback: (List<Pair<String, String>>) -> Unit) {
-        val url = currentPage()?.url?.takeIf { it.startsWith("http") } ?: return callback(emptyList())
-        val ua = currentTab?.let { engine.userAgentOf(it.id) }
-        val cookies = engine.cookieFor(url, currentTab?.incognito == true)
-        viewModelScope.launch {
-            val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                    try {
-                        conn.instanceFollowRedirects = false
-                        conn.connectTimeout = 10_000; conn.readTimeout = 10_000
-                        ua?.let { conn.setRequestProperty("User-Agent", it) }
-                        cookies?.let { conn.setRequestProperty("Cookie", it) }
-                        val code = conn.responseCode
-                        listOf("Status" to "$code ${conn.responseMessage.orEmpty()}") +
-                            conn.headerFields.filterKeys { it != null }.flatMap { (k, v) -> v.map { k!! to it } }.sortedBy { it.first.lowercase() }
-                    } finally { conn.disconnect() }
-                }.getOrElse { listOf("Error" to (it.message ?: it.javaClass.simpleName)) }
-            }
-            callback(list)
-        }
-    }
-
-    /** The page as a curl command, with its user agent, referer and cookies, for terminals and scripts. */
-    fun curlFor(url: String): String {
-        val tab = currentTab
-        val ua = tab?.let { engine.userAgentOf(it.id) }
-        val cookies = engine.cookieFor(url, tab?.incognito == true)
-        fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
-        return buildString {
-            append("curl -L ").append(q(url))
-            ua?.let { append(" \\\n  -H ").append(q("User-Agent: $it")) }
-            currentPage()?.url?.takeIf { it != url && it.startsWith("http") }?.let { append(" \\\n  -H ").append(q("Referer: $it")) }
-            cookies?.takeIf { it.isNotBlank() }?.let { append(" \\\n  -H ").append(q("Cookie: $it")) }
-        }
-    }
-
-    fun cookieList(): List<Pair<String, String>> {
-        val url = currentPage()?.url?.takeIf { it.startsWith("http") } ?: return emptyList()
-        return engine.cookieFor(url, currentTab?.incognito == true).orEmpty().split(';').mapNotNull { p ->
-            val t = p.trim(); val eq = t.indexOf('=')
-            if (eq <= 0) null else t.substring(0, eq) to t.substring(eq + 1)
-        }
-    }
-
-    fun setCookie(name: String, value: String) {
-        val url = currentPage()?.url?.takeIf { it.startsWith("http") } ?: return
-        engine.setCookie(url, "$name=$value; Path=/; Max-Age=31536000", currentTab?.incognito == true)
-    }
-
-    fun deleteCookie(name: String) {
-        val host = currentHost() ?: return
-        engine.deleteCookie(host, name, currentTab?.incognito == true)
-    }
-
-    fun setTabUserAgent(ua: String?) {
-        val id = currentId ?: return
-        engine.setUserAgent(id, ua)
-        emit(BrowserEvent.Message(if (ua == null) "Normal user agent" else "This tab now identifies as: ${ua.take(60)}…"))
-    }
-
-    private var refreshJob: kotlinx.coroutines.Job? = null
-    private val _autoRefresh = MutableStateFlow(0)
+    internal var refreshJob: kotlinx.coroutines.Job? = null
+    internal val _autoRefresh = MutableStateFlow(0)
     /** Seconds between automatic reloads of the current tab; 0 = off. */
     val autoRefresh: StateFlow<Int> = _autoRefresh.asStateFlow()
 
-    fun setAutoRefresh(seconds: Int) {
-        refreshJob?.cancel()
-        _autoRefresh.value = seconds
-        val id = currentId ?: return
-        if (seconds <= 0) return
-        refreshJob = viewModelScope.launch {
-            while (true) { kotlinx.coroutines.delay(seconds * 1000L); engine.peek(id)?.reload() ?: break }
-        }
-        emit(BrowserEvent.Message("Reloading this tab every $seconds s"))
-    }
-
-    fun shareText(text: String, fileName: String, mime: String = "text/plain") = emit(BrowserEvent.ShareText(text, fileName, mime))
-
-    private fun unquote(raw: String?): String = runCatching {
-        if (raw == null || raw == "null") "" else if (raw.startsWith("\"")) org.json.JSONTokener(raw).nextValue() as String else raw
-    }.getOrDefault(raw.orEmpty())
-
     // endregion
 
-    private fun parseJson(raw: String?): org.json.JSONObject? = runCatching {
+    internal fun parseJson(raw: String?): org.json.JSONObject? = runCatching {
         val unquoted = if (raw != null && raw.startsWith("\"")) org.json.JSONTokener(raw).nextValue() as String else raw
         org.json.JSONObject(unquoted ?: return null)
     }.getOrNull()
 
-    private fun currentPage(): PageState? = currentId?.let { _pages.value[it] }
+    internal fun currentPage(): PageState? = currentId?.let { _pages.value[it] }
 
-    private fun emit(event: BrowserEvent) { _events.tryEmit(event) }
+    internal fun emit(event: BrowserEvent) { _events.tryEmit(event) }
 
     fun toast(text: String) = emit(BrowserEvent.Message(text))
 

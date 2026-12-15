@@ -64,6 +64,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.kaivoflow.core.browser.CaptureFilter
 import com.kaivoflow.core.browser.DarkPages
 import com.kaivoflow.core.browser.UrlResolver
@@ -102,6 +103,9 @@ fun BrowserScreen(
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
+    val popupAsk by viewModel.popupAsk.collectAsStateWithLifecycle()
+    val otrAsk by viewModel.otrAsk.collectAsStateWithLifecycle()
+    val hawk by viewModel.hawkStatus.collectAsStateWithLifecycle()
     val pages by viewModel.pages.collectAsStateWithLifecycle()
     val captures by viewModel.captures.collectAsStateWithLifecycle()
     val captureFilter by viewModel.captureFilter.collectAsStateWithLifecycle()
@@ -117,15 +121,11 @@ fun BrowserScreen(
     var focusRequest by remember { mutableIntStateOf(0) }
     var addressFocused by remember { mutableStateOf(false) }
     var resourcesMode by remember { mutableStateOf(false) }
-    val tts = remember { mutableStateOf<android.speech.tts.TextToSpeech?>(null) }
-    var reading by remember { mutableStateOf(false) }
     val maskTick by viewModel.maskTick.collectAsStateWithLifecycle()
     val downloadTasks by viewModel.downloadEngine.tasks.collectAsStateWithLifecycle()
     val downloadSpeeds by viewModel.downloadEngine.speeds.collectAsStateWithLifecycle()
     val loginChip by viewModel.loginChip.collectAsStateWithLifecycle()
-    val recordingSession by viewModel.recording.collectAsStateWithLifecycle()
     val floatingTab by com.kaivoflow.feature.browser.floating.FloatingBrowserService.floatingTab.collectAsStateWithLifecycle()
-    val runState by viewModel.runner.state.collectAsStateWithLifecycle()
     var inPip by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     var qrChooser by remember { mutableStateOf(false) }
     var copiedLink by remember { mutableStateOf(false) }
@@ -209,11 +209,6 @@ fun BrowserScreen(
                     val send = Intent(Intent.ACTION_SEND).setType(event.mime).putExtra(Intent.EXTRA_STREAM, event.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     context.startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                is BrowserEvent.Speak -> {
-                    val text = event.text
-                    if (text == null) { tts.value?.stop(); reading = false }
-                    else speak(context, tts, text) { reading = it }
-                }
                 is BrowserEvent.PinShortcut -> pinShortcut(context, event.url, event.title)
                 is BrowserEvent.Authenticate -> authenticate(context, event.reason, { intent -> authCallback = event.onResult; keyguardLauncher.launch(intent) }, event.onResult)
                 BrowserEvent.ScanQr -> qrChooser = true
@@ -245,7 +240,6 @@ fun BrowserScreen(
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { tts.value?.shutdown(); tts.value = null } }
     remember(viewModel) {
         viewModel.mediaNotifier = { title, site, playing -> com.kaivoflow.feature.browser.media.MediaPlaybackService.start(context.applicationContext, title, site, playing) }
         viewModel.shareDir = java.io.File(context.cacheDir, "browser_share")
@@ -291,6 +285,12 @@ fun BrowserScreen(
     }
     // Leaving the app: pause the page's media, or keep it playing with a media notification (background play).
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // Time spent per site for the dashboard: counted only while the browser is on screen.
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) { kotlinx.coroutines.delay(5_000); viewModel.tickTimeOnSite(5) }
+        }
+    }
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
@@ -383,6 +383,9 @@ fun BrowserScreen(
                 PageProgress(page.progress, page.loading, incognito)
             }
 
+            val splitId by viewModel.split.collectAsStateWithLifecycle()
+            val splitTab = splitId?.let { id -> tabs.tabs.firstOrNull { it.id == id } }?.takeIf { it.id != current?.id && !inPip }
+            LaunchedEffect(splitId, splitTab) { if (splitId != null && splitTab == null && tabs.tabs.none { it.id == splitId }) viewModel.closeSplit() }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AnimatedContent(
                     targetState = current?.id to page.isStartPage,
@@ -396,22 +399,53 @@ fun BrowserScreen(
                             library = library,
                             incognito = tab.incognito,
                             blockedAdsRules = if (settings.blockAds) adRules else 0,
-                            onSearchTap = { focusRequest++ },
-                            onOpen = { url -> viewModel.openIn(tab.id, url) },
-                            onRemoveShortcut = viewModel::removeShortcut,
+                            monitor = rememberMonitorData(viewModel, tabs, library),
+                            actions = remember(tab.id) {
+                                com.kaivoflow.feature.browser.ui.StartPageActions(
+                                    onSearchTap = { focusRequest++ },
+                                    onOpen = { url -> viewModel.openIn(tab.id, url) },
+                                    onOpenInNewTab = { url -> viewModel.newTab(url, select = false, afterCurrent = true) },
+                                    onRemoveShortcut = viewModel::removeShortcut,
+                                    onRemoveRecent = viewModel::removeHistory,
+                                    onCopy = { url -> viewModel.copyText(url) },
+                                    onOpenTabs = { viewModel.openSheet(BrowserSheet.Tabs) },
+                                    onOpenDownloads = { viewModel.openSheet(BrowserSheet.Downloads) },
+                                    onOpenHistory = { viewModel.openSheet(BrowserSheet.Library(showHistory = true)) },
+                                    onFreeMemory = viewModel::freeUpMemory,
+                                    onOpenReadLater = { r -> viewModel.openReadLater(context, r.url, r.archive) },
+                                    onAllReadLater = { viewModel.openSheet(BrowserSheet.Library(showHistory = false, readLater = true)) },
+                                )
+                            },
+                            readLater = viewModel.readLaterList.collectAsStateWithLifecycle().value,
                         )
                         // While the tab floats over other apps its page lives there; it comes back here when the window closes.
                         floatingTab == tab.id -> Box(Modifier.fillMaxSize().background(colors.canvasVoid))
                         else -> key(tab.id, floatingTab) { WebViewHost(viewModel, tab) }
                     }
                 }
-                // Recording / running an automation.
-                recordingSession?.takeIf { !inPip }?.let { com.kaivoflow.feature.browser.ui.RecorderBar(it, viewModel, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) }
+                // The RPA studio picking one element in this page.
                 rpaRecording?.takeIf { !inPip && it.pickOnly }?.let { com.kaivoflow.feature.browser.ui.RpaPickBar(viewModel, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) }
-                runState?.takeIf { !inPip && (!it.background || it.error != null) }?.let { com.kaivoflow.feature.browser.ui.RunBar(it, viewModel::stopRun, Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) }
                 // Saved logins for this page's sign-in form.
                 loginChip?.takeIf { it.tabId == current?.id && !inPip && !page.isStartPage }?.let { chip ->
                     com.kaivoflow.feature.browser.ui.LoginChipBar(chip, viewModel::fillLogin, viewModel::dismissLoginChip, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+                }
+                // Request-OTR: a sensitive site, asked about before it opens in a normal tab.
+                otrAsk?.takeIf { !inPip && it.tabId == current?.id }?.let { ask ->
+                    com.kaivoflow.feature.browser.ui.OtrBar(ask.url, viewModel::answerOtr, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+                }
+                // 1DM+-style question when a page opens a window or jumps elsewhere; 🦅 Hawk's recording bar.
+                popupAsk?.takeIf { !inPip }?.let { ask ->
+                    com.kaivoflow.feature.browser.ui.PopupAskBar(
+                        ask, onAnswer = viewModel::answerPopup, onPreview = viewModel::previewPopup,
+                        onSettings = { viewModel.answerPopup(false); onOpenSettings() },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    )
+                }
+                hawk[current?.id]?.takeIf { !inPip && popupAsk == null }?.let { st ->
+                    com.kaivoflow.feature.browser.ui.HawkBar(
+                        st, settings.hawkSpeed, onStop = viewModel::hawkStop, onCancel = viewModel::hawkCancel, onSpeed = viewModel::setHawkSpeed, onClose = viewModel::hawkDismiss,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    )
                 }
                 com.kaivoflow.feature.browser.ui.CopiedLinkChip(
                     visible = copiedLink && page.isStartPage && !inPip,
@@ -426,6 +460,16 @@ fun BrowserScreen(
                 androidx.compose.animation.AnimatedVisibility(visible = addressFocused, enter = fadeIn(), exit = fadeOut()) {
                     Box(Modifier.fillMaxSize().background(colors.canvasVoid.copy(alpha = 0.55f)))
                 }
+            }
+            // Split screen: a second live page under this one; the divider moves the address bar or closes it.
+            if (splitTab != null && fullscreen == null) {
+                val splitPage = pages[splitTab.id]
+                com.kaivoflow.feature.browser.ui.SplitDivider(
+                    title = splitPage?.title?.ifBlank { null } ?: UrlResolver.hostOf(splitPage?.url) ?: "New tab",
+                    onSwap = viewModel::swapSplit,
+                    onClose = viewModel::closeSplit,
+                )
+                Box(Modifier.weight(1f).fillMaxWidth()) { key(splitTab.id) { WebViewHost(viewModel, splitTab) } }
             }
 
             // The showing tab's group, as a bar of its tabs (Chrome's tab-group bar).
@@ -486,11 +530,6 @@ fun BrowserScreen(
             if (fullscreen == null) activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
 
-        androidx.compose.animation.AnimatedVisibility(
-            visible = reading,
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp),
-        ) { com.kaivoflow.feature.browser.ui.ReadAloudBar(onStop = viewModel::stopReading) }
-
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (settings.bottomAddressBar) 64.dp else 8.dp)) { data ->
             Snackbar(
                 data,
@@ -519,11 +558,42 @@ fun BrowserScreen(
     )
 }
 
+/** The home page monitor's readings: collected only while the home page is on screen. */
+@Composable
+private fun rememberMonitorData(viewModel: BrowserViewModel, tabs: com.kaivoflow.core.browser.TabsState, library: com.kaivoflow.core.browser.BrowserLibrary): com.kaivoflow.feature.browser.ui.MonitorData {
+    val flow = remember { viewModel.monitor }
+    val live by flow.collectAsStateWithLifecycle(com.kaivoflow.feature.browser.monitor.MonitorSnapshot())
+    val alive by viewModel.pagesAlive.collectAsStateWithLifecycle()
+    val tasks by viewModel.downloadEngine.tasks.collectAsStateWithLifecycle()
+    val speeds by viewModel.downloadEngine.speeds.collectAsStateWithLifecycle()
+    // The week, counted by the history database (all of it, not only what is kept in memory).
+    val weekFlow = remember { viewModel.weekUse }
+    val week by weekFlow.collectAsStateWithLifecycle(BrowserViewModel.WeekUse())
+    val running = tasks.count { it.status == com.kaivoflow.core.browser.DownloadStatus.Downloading || it.status == com.kaivoflow.core.browser.DownloadStatus.Connecting || it.status == com.kaivoflow.core.browser.DownloadStatus.Merging }
+    val waiting = tasks.count { it.status == com.kaivoflow.core.browser.DownloadStatus.Queued }
+    return com.kaivoflow.feature.browser.ui.MonitorData(
+        live = live,
+        tabs = tabs.normalCount + tabs.incognitoCount,
+        privateTabs = tabs.incognitoCount,
+        awake = alive.live,
+        asleep = alive.sleeping,
+        downloading = running,
+        waiting = waiting,
+        downloadBps = speeds.values.sum(),
+        sitesToday = week.sitesToday,
+        pagesWeek = week.pages,
+        topSites = week.topSites,
+    )
+}
+
 @Composable
 private fun WebViewHost(viewModel: BrowserViewModel, tab: com.kaivoflow.core.browser.BrowserTab) {
+    // Read here so a replaced WebView (after its page crashed) is attached again.
+    val epoch by viewModel.engine.viewEpoch.collectAsStateWithLifecycle()
     AndroidView(
         factory = { ctx -> FrameLayout(ctx) },
         update = { frame ->
+            epoch.let { }
             val web = viewModel.engine.obtain(tab)
             if (web.parent !== frame) {
                 (web.parent as? ViewGroup)?.removeView(web)
@@ -550,29 +620,6 @@ internal fun Context.findActivity(): Activity? {
     return null
 }
 
-
-/** Reads [text] aloud in chunks the speech engine accepts, creating the engine on first use. */
-internal fun speak(context: Context, holder: androidx.compose.runtime.MutableState<android.speech.tts.TextToSpeech?>, text: String, onState: (Boolean) -> Unit) {
-    fun go(engine: android.speech.tts.TextToSpeech) {
-        engine.stop()
-        engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) { android.os.Handler(android.os.Looper.getMainLooper()).post { onState(true) } }
-            override fun onDone(utteranceId: String?) { if (utteranceId == "last") android.os.Handler(android.os.Looper.getMainLooper()).post { onState(false) } }
-            @Deprecated("Deprecated in Java") override fun onError(utteranceId: String?) { android.os.Handler(android.os.Looper.getMainLooper()).post { onState(false) } }
-        })
-        val chunks = text.chunked(3_500)
-        chunks.forEachIndexed { i, chunk ->
-            engine.speak(chunk, android.speech.tts.TextToSpeech.QUEUE_ADD, null, if (i == chunks.lastIndex) "last" else "c$i")
-        }
-        onState(true)
-    }
-    holder.value?.let { go(it); return }
-    var created: android.speech.tts.TextToSpeech? = null
-    created = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
-        val engine = created ?: return@TextToSpeech
-        if (status == android.speech.tts.TextToSpeech.SUCCESS) { holder.value = engine; go(engine) } else onState(false)
-    }
-}
 
 /** Puts a shortcut to [url] on the home screen; tapping it opens the page in the browser. */
 internal fun pinShortcut(context: Context, url: String, title: String) {

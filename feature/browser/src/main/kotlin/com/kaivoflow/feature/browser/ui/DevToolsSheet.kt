@@ -1,5 +1,22 @@
 package com.kaivoflow.feature.browser.ui
 
+import com.kaivoflow.feature.browser.explainRequest
+import com.kaivoflow.feature.browser.allowRequest
+import com.kaivoflow.feature.browser.cookieList
+import com.kaivoflow.feature.browser.curlFor
+import com.kaivoflow.feature.browser.currentHost
+import com.kaivoflow.feature.browser.deleteCookie
+import com.kaivoflow.feature.browser.devConsole
+import com.kaivoflow.feature.browser.devHeaders
+import com.kaivoflow.feature.browser.devRun
+import com.kaivoflow.feature.browser.devTabId
+import com.kaivoflow.feature.browser.exportSiteCookies
+import com.kaivoflow.feature.browser.setAutoRefresh
+import com.kaivoflow.feature.browser.setCookie
+import com.kaivoflow.feature.browser.setTabUserAgent
+import com.kaivoflow.feature.browser.shareText
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +52,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
@@ -55,21 +73,17 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -82,7 +96,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.browser.formatBytes
 import com.kaivoflow.core.design.KaivoTheme
-import com.kaivoflow.feature.browser.BrowserSheet
 import com.kaivoflow.feature.browser.BrowserViewModel
 import com.kaivoflow.feature.browser.PageState
 import com.kaivoflow.feature.browser.copyText
@@ -274,7 +287,7 @@ private fun NetworkTab(viewModel: BrowserViewModel, context: Context) {
         )
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (shown.isEmpty()) item { Text("Requests appear here as the page loads. Reload to see everything from the start.", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall) }
-            items(shown, key = { it.time.toString() + it.url }) { e ->
+            items(shown) { e ->
                 val tint = when { e.blocked -> colors.velvetRose; (e.status ?: 0) >= 400 -> colors.statusError; else -> colors.inkPrimary }
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.surfaceCard).clickable { open = if (open == e.url) null else e.url }.padding(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -282,7 +295,15 @@ private fun NetworkTab(viewModel: BrowserViewModel, context: Context) {
                         Text(e.url.substringAfter("://"), color = tint, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = if (open == e.url) 6 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(when { e.blocked -> "blocked"; e.status != null -> "${e.status}"; else -> e.method }, color = tint, fontSize = 10.sp)
                     }
-                    if (open == e.url) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (open == e.url && e.blocked) {
+                        val why = remember(e.url) { viewModel.explainRequest(e.url) }
+                        Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(colors.velvetRose.copy(alpha = 0.10f)).padding(8.dp)) {
+                            Text(why.reason, color = colors.inkSecondary, fontSize = 11.sp)
+                            why.rule?.let { Text("Rule: $it", color = colors.inkPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
+                        }
+                    }
+                    if (open == e.url) Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (e.blocked) Pill("Allow", false, { viewModel.allowRequest(e.url) }, icon = Icons.Rounded.Check)
                         Pill("Copy", false, { copyText(context, e.url); viewModel.toast("Copied") }, icon = Icons.Rounded.ContentCopy)
                         Pill("cURL", false, { copyText(context, viewModel.curlFor(e.url)); viewModel.toast("cURL copied") }, icon = Icons.Rounded.Terminal)
                         Pill("Open", false, { viewModel.dismissSheet(); viewModel.newTab(e.url, afterCurrent = true) }, icon = Icons.Rounded.Link)
@@ -453,7 +474,5 @@ private fun Label2(text: String) {
 
 private fun Modifier.fillMaxSize(): Modifier = this.fillMaxWidth().fillMaxHeight()
 
-@Suppress("unused")
-private val keepImports = listOf(Color.Transparent, BrowserSheet.None)
 
 // endregion

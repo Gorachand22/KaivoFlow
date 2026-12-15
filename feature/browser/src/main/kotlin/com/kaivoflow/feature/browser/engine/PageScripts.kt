@@ -182,8 +182,6 @@ internal object PageScripts {
         })();
     """.trimIndent()
 
-    const val PAGE_TEXT = "(function(){return (document.body && document.body.innerText || '').slice(0, 200000);})();"
-
     /** Control the playing (or full-screen) video. */
     fun video(command: String): String = """
         (function(){

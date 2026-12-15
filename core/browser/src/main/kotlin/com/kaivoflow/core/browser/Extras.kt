@@ -45,7 +45,10 @@ enum class LongPressItem(val label: String, val target: Target) {
     }
 }
 
-/** A user script: JavaScript the person adds, run on pages whose address matches. */
+/**
+ * A script saved by an older build in Browser settings. Kept only so those scripts can be read once and moved into
+ * Site scripts (see ScriptHost); nothing new is stored here.
+ */
 @Serializable
 data class UserScript(
     val id: String,
@@ -55,30 +58,7 @@ data class UserScript(
     val excludes: List<String> = emptyList(),
     val runAtStart: Boolean = false,
     val enabled: Boolean = true,
-) {
-    fun appliesTo(url: String): Boolean = enabled &&
-        matches.any { UrlPattern.matches(it, url) } && excludes.none { UrlPattern.matches(it, url) }
-
-    companion object {
-        /**
-         * Builds a script from pasted code, reading a Greasemonkey/Tampermonkey header when there is one
-         * (`@name`, `@match`, `@include`, `@exclude`, `@run-at`).
-         */
-        fun fromSource(id: String, code: String, fallbackName: String = "My script"): UserScript {
-            val header = Regex("//\\s*==UserScript==(.*?)//\\s*==/UserScript==", RegexOption.DOT_MATCHES_ALL).find(code)?.groupValues?.get(1).orEmpty()
-            fun values(key: String) = Regex("//\\s*@$key\\s+(.+)").findAll(header).map { it.groupValues[1].trim() }.toList()
-            val matches = (values("match") + values("include")).ifEmpty { listOf("*") }
-            return UserScript(
-                id = id,
-                name = values("name").firstOrNull() ?: fallbackName,
-                code = code,
-                matches = matches,
-                excludes = values("exclude"),
-                runAtStart = values("run-at").firstOrNull() == "document-start",
-            )
-        }
-    }
-}
+)
 
 /** Match patterns such as "any scheme, any subdomain of example.com, any path", a URL prefix with a star, or a bare star. */
 object UrlPattern {

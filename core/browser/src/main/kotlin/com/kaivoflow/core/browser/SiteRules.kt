@@ -22,12 +22,23 @@ data class SiteRule(
     val darkPages: DarkPages? = null,
     val maxParts: Int? = null,
     val autoplay: Boolean? = null,
+    /** Shields: how hard trackers & ads are blocked here. */
+    val adLevel: AdBlockLevel? = null,
+    /** Shields: fingerprinting protection here. */
+    val fingerprint: Boolean? = null,
+    /** Shields: fingerprint details left real on this site (the rest get noise). */
+    val fingerprintAllowed: Set<FingerprintApi>? = null,
+    /** Shields: which cookies this site may keep. */
+    val cookies: CookiePolicy? = null,
+    /** Shields: wipe this site's cookies and storage once its last tab leaves it. */
+    val forgetMe: Boolean? = null,
 ) {
     val isEmpty: Boolean get() = copy(host = "") == SiteRule("")
 
     /** How many settings this rule overrides, for the list subtitle. */
     val overrideCount: Int
-        get() = listOf(javaScript, desktopMode, blockImages, popups, camera, microphone, location, externalApps, textZoom, darkPages, maxParts, autoplay).count { it != null }
+        get() = listOf(javaScript, desktopMode, blockImages, popups, camera, microphone, location, externalApps, textZoom, darkPages, maxParts, autoplay,
+            adLevel, fingerprint, fingerprintAllowed, cookies, forgetMe).count { it != null }
 }
 
 /** What actually applies on one site once global settings and its rule are combined. */
@@ -48,6 +59,14 @@ data class EffectiveSite(
     val autoplay: Boolean,
     val adBlock: Boolean,
     val mediaMask: Boolean,
+    /** Shields up: ad blocking and the other protections apply here (off when the site is on the allow list). */
+    val shieldsUp: Boolean = adBlock,
+    val adLevel: AdBlockLevel = AdBlockLevel.Standard,
+    val fingerprint: Boolean = false,
+    /** Fingerprint details that get noise here (empty when protection is off). */
+    val fingerprintApis: Set<FingerprintApi> = emptySet(),
+    val cookies: CookiePolicy = CookiePolicy.BlockThirdParty,
+    val forgetMe: Boolean = false,
 )
 
 object SiteRules {
@@ -92,7 +111,26 @@ object SiteRules {
             autoplay = r?.autoplay ?: s.autoplayMedia,
             adBlock = s.blockAds && (host == null || !AdBlocker.isListed(host, s.adBlockWhitelist)),
             mediaMask = s.mediaMask && (host == null || !AdBlocker.isListed(host, s.maskExceptions)),
-        )
+        ).let { e ->
+            // Shields down on a site (its allow-list entry) turns every Shields protection off there, like Brave.
+            val up = host == null || !AdBlocker.isListed(host, s.adBlockWhitelist)
+            val fp = up && (r?.fingerprint ?: s.fingerprintProtection)
+            e.copy(
+                shieldsUp = up,
+                adLevel = r?.adLevel ?: s.adBlockLevel,
+                fingerprint = fp,
+                fingerprintApis = if (!fp) emptySet() else FingerprintApi.entries.toSet() - (r?.fingerprintAllowed ?: s.fingerprintAllowed),
+                cookies = if (!up) (if (s.enableCookies) CookiePolicy.AllowAll else CookiePolicy.BlockAll) else r?.cookies ?: globalCookies(s),
+                forgetMe = up && (r?.forgetMe ?: false),
+            )
+        }
+    }
+
+    /** The cookie policy the global switches add up to. */
+    fun globalCookies(s: BrowserSettings): CookiePolicy = when {
+        !s.enableCookies -> CookiePolicy.BlockAll
+        s.blockThirdPartyCookies -> CookiePolicy.BlockThirdParty
+        else -> CookiePolicy.AllowAll
     }
 
     /** Every host with any per-site choice: rules plus the ad-block and media-mask exception lists. */

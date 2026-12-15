@@ -53,7 +53,7 @@ class FilterEngineTest {
         assertFalse(list.shouldBlock("https://cdn.site.com/ads/1.js", "blog.news.com"))
         assertFalse(list.shouldBlock("https://cdn.site.com/ads/1.js", "other.com"))
     }
-    @Test fun `unsupported redirect rules are skipped`() = assertFalse(list.shouldBlock("https://video.example/x.mp4", "a.com"))
+    @Test fun `redirect rules answer with their stand-in`() = assertEquals(BlockVerdict.Redirect("noopmp4-1s"), list.check("https://video.example/x.mp4", "a.com"))
     @Test fun `document exception whitelists a site`() = assertFalse(list.shouldBlock("https://ads.example.com/x.js", "trusted.org"))
     @Test fun `popup rules apply to popups only`() {
         assertFalse(list.shouldBlock("https://popunder.net/go", "a.com"))
@@ -104,6 +104,21 @@ class DownloadPlannerTest {
         assertEquals(donor.end + 1, newPart.start)
         assertEquals(19_999_999L, newPart.end)
         assertEquals(parts.sumOf { it.length } , updated.sumOf { it.length })
+    }
+    @Test fun `files start in pieces of at least two megabytes`() {
+        assertEquals(3, DownloadPlanner.initialParts(6L * 1024 * 1024, true, 16).size)
+        assertEquals(1, DownloadPlanner.initialParts(3L * 1024 * 1024, true, 16).size)
+        assertEquals(16, DownloadPlanner.initialParts(500L * 1024 * 1024, true, 16).size)
+    }
+    @Test fun `a part that finishes soon on its own is not cut`() {
+        // 10 MB left at 2 MB/s ends in 5 s: leave it. At 500 KB/s it needs 20 s: cut it.
+        assertFalse(DownloadPlanner.shouldSplit(10L * 1024 * 1024, 2L * 1024 * 1024))
+        assertTrue(DownloadPlanner.shouldSplit(10L * 1024 * 1024, 500L * 1024))
+        assertTrue(DownloadPlanner.shouldSplit(10L * 1024 * 1024, 0))
+        assertFalse(DownloadPlanner.shouldSplit(600L * 1024, 0))
+        val parts = listOf(DownloadPart(0, 0, 9_999_999, downloaded = 1_000_000), DownloadPart(1, 10_000_000, 29_999_999, downloaded = 1_000_000))
+        val (_, cut) = DownloadPlanner.split(parts) { it.index == 0 }!!
+        assertTrue(cut.start in 1_000_000..9_999_999)
     }
     @Test fun `no split when parts are nearly done`() {
         val parts = listOf(DownloadPart(0, 0, 999_999, downloaded = 900_000))
@@ -221,22 +236,6 @@ class ExtrasTest {
         assertTrue(UrlPattern.matches("https://site.com/watch*", "https://site.com/watch?v=1"))
         assertTrue(UrlPattern.matches("*", "https://any.org"))
     }
-    @Test fun `userscript header is read`() {
-        val code = """
-            // ==UserScript==
-            // @name   Dark it
-            // @match  *://*.news.com/*
-            // @exclude *://*.news.com/admin/*
-            // @run-at document-start
-            // ==/UserScript==
-            document.body.style.background='#000';
-        """.trimIndent()
-        val s = UserScript.fromSource("1", code)
-        assertEquals("Dark it", s.name)
-        assertTrue(s.runAtStart)
-        assertTrue(s.appliesTo("https://www.news.com/today"))
-        assertFalse(s.appliesTo("https://www.news.com/admin/x"))
-    }
     @Test fun `long press order keeps new items`() {
         val r = LongPressItem.resolve(listOf("CopyLink", "Preview"), setOf("Preview"))
         assertEquals(LongPressItem.CopyLink, r[0].first)
@@ -254,5 +253,16 @@ class ExtrasTest {
         assertEquals(listOf("v", "i", "a"), CaptureSort.VideoFirst.apply(items).map { it.url })
         assertEquals(listOf("v", "a", "i"), CaptureSort.NameAsc.apply(items).map { it.url })
         assertNotNull(MediaMask.css(20))
+    }
+    @Test fun `default capture sort puts the biggest file on top`() {
+        val items = listOf(
+            CapturedMedia("tiny", MediaKind.Image, "t.png", sizeBytes = 1_000, capturedAt = 5),
+            CapturedMedia("big", MediaKind.Video, "b.mp4", sizeBytes = 1_000_000_000, capturedAt = 1),
+            CapturedMedia("mid", MediaKind.Video, "m.mp4", sizeBytes = 1_000_000, capturedAt = 3),
+            CapturedMedia("hls", MediaKind.Stream, "s.m3u8", sizeBytes = null, capturedAt = 2),
+            CapturedMedia("unknown", MediaKind.Other, "u.bin", sizeBytes = null, capturedAt = 4),
+            CapturedMedia("midNew", MediaKind.Video, "n.mp4", sizeBytes = 1_000_000, capturedAt = 9),
+        )
+        assertEquals(listOf("hls", "big", "midNew", "mid", "tiny", "unknown"), CaptureSort.Default.apply(items).map { it.url })
     }
 }

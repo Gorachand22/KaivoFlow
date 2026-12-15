@@ -40,8 +40,9 @@ data class TabsState(
     }
 
     /**
-     * Closes [id]. When it was showing, the neighbour to its right takes over (or left at the end), keeping
-     * within the same mode (normal or incognito) when possible, the way people expect a tab strip to behave.
+     * Closes [id]. When it was showing, the neighbour to its right takes over (or left at the end): first within
+     * its group (closing a group's last tab goes to the one before it, not out of the group), then within the same
+     * mode (normal or incognito), the way people expect a tab strip to behave.
      */
     fun close(id: String): TabsState {
         val index = tabs.indexOfFirst { it.id == id }
@@ -49,7 +50,8 @@ data class TabsState(
         val closed = tabs[index]
         val remaining = tabs.filterNot { it.id == id }
         val nextSelected = if (selectedId != id) selectedId else {
-            val sameMode = remaining.withIndex().filter { it.value.incognito == closed.incognito }
+            val sameGroup = if (closed.groupId == null) emptyList() else remaining.withIndex().filter { it.value.groupId == closed.groupId }
+            val sameMode = sameGroup.ifEmpty { remaining.withIndex().filter { it.value.incognito == closed.incognito } }
             (sameMode.firstOrNull { it.index >= index } ?: sameMode.lastOrNull())?.value?.id
                 ?: remaining.getOrNull(index.coerceAtMost(remaining.lastIndex))?.id
         }
@@ -141,6 +143,15 @@ data class TabsState(
         var s = this
         ids.forEach { s = s.close(it) }
         return s.copy(groups = s.groups.filterNot { it.id == groupId }) to ids
+    }
+
+    /** Orders a group's tabs by site, then title; they keep the places the group's tabs had in the strip. */
+    fun sortGroup(groupId: String): TabsState {
+        val slots = tabs.withIndex().filter { it.value.groupId == groupId }
+        val sorted = slots.map { it.value }.sortedWith(compareBy({ UrlResolver.hostOf(it.url)?.removePrefix("www.").orEmpty() }, { it.title.lowercase() }))
+        val next = tabs.toMutableList()
+        slots.forEachIndexed { i, slot -> next[slot.index] = sorted[i] }
+        return copy(tabs = next)
     }
 
     /**

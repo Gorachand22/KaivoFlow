@@ -70,3 +70,10 @@
 -renamesourcefileattribute SourceFile
 # Keep enum values used by name in persisted JSON.
 -keepclassmembers enum * { *; }
+
+# ---------------------------------------------------------------- Torrent plugin (libtorrent4j)
+# The downloaded engine calls these classes from native code by name (SWIG/JNI): keep them whole.
+-keep class org.libtorrent4j.** { *; }
+-dontwarn org.libtorrent4j.**
+# Cronet (Google Play services) through OkHttp.
+-dontwarn org.chromium.net.**

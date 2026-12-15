@@ -111,6 +111,17 @@ internal class SiteActions(
     val exportCookies: () -> Unit = {},
     val reset: () -> Unit,
     val passwords: () -> Unit = {},
+    /** Addresses blocked on the open page (for the Shields counter). */
+    val blockedUrls: () -> List<String> = { emptyList() },
+    val filterLists: (() -> Unit)? = null,
+    val globalSettings: (() -> Unit)? = null,
+    val privacyCheck: (() -> Unit)? = null,
+    /** The filter rule that blocked an address (for the blocked list). */
+    val explainBlock: ((String) -> String?)? = null,
+    /** Element picker: tap something on the page to hide it for good. */
+    val hideElement: (() -> Unit)? = null,
+    /** Shares a short report of what Shields did here, when the site misbehaves. */
+    val reportBroken: (() -> Unit)? = null,
 )
 
 /**
@@ -122,38 +133,12 @@ internal fun SitePanelContent(host: String, settings: BrowserSettings, blocked: 
     val colors = KaivoTheme.colors
     val e = SiteRules.effective(settings, host)
     val r = e.rule ?: SiteRule(host)
-    val pulse by animateFloatAsState(if (e.adBlock) 1f else 0.9f, spring(dampingRatio = 0.45f), label = "shield")
 
     Column(Modifier.fillMaxWidth().then(if (embedded) Modifier else Modifier.fillMaxHeight(0.92f).verticalScroll(rememberScrollState()).navigationBarsPadding()).padding(bottom = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(56.dp).scale(pulse).clip(CircleShape).background(if (e.adBlock) colors.royalGold.copy(alpha = 0.18f) else colors.surfaceCard)
-                    .border(1.dp, if (e.adBlock) colors.royalGold else colors.hairline, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Rounded.Shield, null, tint = if (e.adBlock) colors.royalGold else colors.inkMuted, modifier = Modifier.size(30.dp)) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(host, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (secure) Icons.Rounded.Lock else Icons.Rounded.Warning, null, tint = if (secure) colors.statusSuccess else colors.statusWarning, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        listOfNotNull(if (secure) "Secure connection" else "Not secure", if (live && blocked > 0) "$blocked blocked" else null, (r.overrideCount).takeIf { it > 0 }?.let { "$it custom" }).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary,
-                    )
-                }
-            }
-        }
-        if (live && blocked > 0) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(colors.royalGold.copy(alpha = 0.10f)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("$blocked", style = MaterialTheme.typography.headlineMedium, color = colors.royalGold, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(10.dp))
-                Text("ads, trackers and pop-ups stopped on this page", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
-            }
-        }
+        ShieldsBlock(host, settings, e, r, blocked, secure, live, actions)
+        if (r.overrideCount > 0) Text("${r.overrideCount} settings differ from your global ones here", style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.inkSecondary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
 
         SectionDivider("Protection")
-        ToggleRow("Block ads & trackers here", if (!settings.blockAds) "Ad blocking is off everywhere" else null, e.adBlock, actions.adBlock, icon = Icons.Rounded.Shield, enabled = settings.blockAds)
         ToggleRow("Media mask here", "Blur images and videos until tapped", e.mediaMask, actions.mask, icon = Icons.Rounded.BlurOn, enabled = settings.mediaMask)
         ChoiceLine("Pop-ups", Icons.Rounded.OpenInNew, PopupPolicy.entries, r.popups, settings.blockPopups, { it.label }) { v -> actions.rule { it.copy(popups = v) } }
 
@@ -306,6 +291,10 @@ internal class PasswordActions(
     val add: (host: String, user: String, password: String) -> Unit,
     val delete: (String) -> Unit,
     val open: (SavedLogin) -> Unit = {},
+    /** Adds a login with a two-step key. */
+    val addWithTotp: ((host: String, user: String, password: String, totp: String) -> Unit)? = null,
+    /** Checks passwords against known breaches: login id → times found. */
+    val checkLeaks: ((List<SavedLogin>, (Map<String, Int>) -> Unit) -> Unit)? = null,
 )
 
 /** The password manager: search, reveal (after the screen lock), copy, edit, delete, add. */
@@ -317,9 +306,13 @@ internal fun PasswordsContent(logins: List<SavedLogin>, actions: PasswordActions
     var adding by remember { mutableStateOf(false) }
     val reused = remember(logins) { LoginVault.reused(logins) }
     val shown = LoginVault.search(logins, query)
+    var leaks by remember { mutableStateOf<Map<String, Int>?>(null) }
+    var checking by remember { mutableStateOf(false) }
 
     editing?.let { l -> LoginEditDialog(l, onDismiss = { editing = null }) { actions.save(it); editing = null } }
-    if (adding) LoginEditDialog(SavedLogin("", "", "", ""), onDismiss = { adding = false }) { actions.add(it.host, it.username, it.password); adding = false }
+    if (adding) LoginEditDialog(SavedLogin("", "", "", ""), onDismiss = { adding = false }) {
+        actions.addWithTotp?.invoke(it.host, it.username, it.password, it.totp) ?: actions.add(it.host, it.username, it.password); adding = false
+    }
 
     Column(Modifier.fillMaxWidth().then(if (fillHeight) Modifier.fillMaxHeight(0.9f) else Modifier).navigationBarsPadding()) {
         SheetTitle("Passwords", "${logins.size} saved · encrypted on this phone") {
@@ -335,6 +328,22 @@ internal fun PasswordsContent(logins: List<SavedLogin>, actions: PasswordActions
                 decorationBox = { inner -> Box { if (query.isEmpty()) Text("Search sites and usernames", color = colors.inkMuted, fontSize = 15.sp); inner() } },
             )
         }
+        if (actions.checkLeaks != null && logins.isNotEmpty()) {
+            val found = leaks?.count { it.value > 0 }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp))
+                .background(if ((found ?: 0) > 0) colors.statusError.copy(alpha = 0.12f) else colors.surfaceCard)
+                .clickable(enabled = !checking) { checking = true; actions.checkLeaks.invoke(logins) { leaks = it; checking = false } }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if ((found ?: 0) > 0) Icons.Rounded.Warning else Icons.Rounded.Shield, null, tint = if ((found ?: 0) > 0) colors.statusError else colors.royalGold, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when { checking -> "Checking…"; found == null -> "Check for leaked passwords"; found == 0 -> "No leaked passwords found"; else -> "$found password${if (found == 1) "" else "s"} found in data breaches" },
+                        style = MaterialTheme.typography.bodyLarge, color = colors.inkPrimary,
+                    )
+                    Text("Only the first 5 characters of each password's hash are sent to Have I Been Pwned", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                }
+            }
+        }
         if (shown.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.Password, null, tint = colors.inkMuted, modifier = Modifier.size(48.dp))
@@ -344,14 +353,14 @@ internal fun PasswordsContent(logins: List<SavedLogin>, actions: PasswordActions
             }
         } else {
             LazyColumn(Modifier.then(if (fillHeight) Modifier.weight(1f) else Modifier.height(420.dp)), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(shown, key = { it.id }) { l -> LoginRow(l, l.id in reused, actions) { editing = it } }
+                items(shown, key = { it.id }) { l -> LoginRow(l, l.id in reused, leaks?.get(l.id) ?: 0, actions) { editing = it } }
             }
         }
     }
 }
 
 @Composable
-private fun LoginRow(login: SavedLogin, reused: Boolean, actions: PasswordActions, onEdit: (SavedLogin) -> Unit) {
+private fun LoginRow(login: SavedLogin, reused: Boolean, breaches: Int, actions: PasswordActions, onEdit: (SavedLogin) -> Unit) {
     val colors = KaivoTheme.colors
     var shown by remember { mutableStateOf(false) }
     val strength = remember(login.password) { LoginVault.strength(login.password) }
@@ -377,7 +386,9 @@ private fun LoginRow(login: SavedLogin, reused: Boolean, actions: PasswordAction
             val tint = when (strength) { "Weak" -> colors.statusError; "Fair" -> colors.statusWarning; else -> colors.statusSuccess }
             Text(strength, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             if (reused) Text("· used on other sites too", color = colors.statusWarning, fontSize = 11.sp)
+            if (breaches > 0) Text("· seen in ${"%,d".format(breaches)} breaches, change it", color = colors.statusError, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
+        TotpLine(login.totp, actions.copy)
     }
 }
 
@@ -387,6 +398,8 @@ private fun LoginEditDialog(login: SavedLogin, onDismiss: () -> Unit, onSave: (S
     var host by remember { mutableStateOf(login.host) }
     var user by remember { mutableStateOf(login.username) }
     var pass by remember { mutableStateOf(login.password) }
+    var totp by remember { mutableStateOf(login.totp) }
+    val totpOk = totp.isBlank() || com.kaivoflow.core.browser.Totp.parse(totp) != null
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceElevated,
@@ -397,9 +410,11 @@ private fun LoginEditDialog(login: SavedLogin, onDismiss: () -> Unit, onSave: (S
                 Field("Username", user) { user = it }
                 Field("Password", pass, mono = true) { pass = it }
                 Pill("Generate strong password", false, { pass = LoginVault.generate() }, icon = Icons.Rounded.Key)
+                Field("2-step key (otpauth link or secret)", totp, mono = true) { totp = it }
+                if (!totpOk) Text("That isn't a valid two-step key", color = colors.statusError, style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(onClick = { if (host.isNotBlank() && pass.isNotBlank()) onSave(login.copy(host = SiteRules.normalize(host), username = user, password = pass)) }) { Text("Save", color = colors.royalGold) } },
+        confirmButton = { TextButton(onClick = { if (host.isNotBlank() && pass.isNotBlank()) if (totpOk) onSave(login.copy(host = SiteRules.normalize(host), username = user, password = pass, totp = totp.trim())) }) { Text("Save", color = colors.royalGold) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = colors.inkSecondary) } },
     )
 }
@@ -491,5 +506,29 @@ internal fun CopiedLinkChip(visible: Boolean, onOpen: () -> Unit, modifier: Modi
             Spacer(Modifier.width(8.dp))
             Text("Open the link you copied", color = colors.inkPrimary, style = MaterialTheme.typography.labelLarge)
         }
+    }
+}
+
+/** The live two-step code for a login, with the seconds left, tap to copy. */
+@Composable
+private fun TotpLine(key: String, copy: (String) -> Unit) {
+    val spec = remember(key) { com.kaivoflow.core.browser.Totp.parse(key) } ?: return
+    val colors = KaivoTheme.colors
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    androidx.compose.runtime.LaunchedEffect(spec) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+    val code = remember(spec, now / 1000 / spec.period) { com.kaivoflow.core.browser.Totp.code(spec, now) }
+    val left = com.kaivoflow.core.browser.Totp.secondsLeft(spec, now)
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp)).background(colors.royalGold.copy(alpha = 0.10f)).clickable { copy(code) }.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(code.chunked(3).joinToString(" "), fontFamily = FontFamily.Monospace, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.royalGold, modifier = Modifier.weight(1f))
+        androidx.compose.material3.CircularProgressIndicator(
+            progress = { left / spec.period.toFloat() }, modifier = Modifier.size(22.dp), color = if (left <= 5) colors.statusError else colors.royalGold, strokeWidth = 3.dp, trackColor = colors.surfaceElevated,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("${left}s", color = colors.inkSecondary, fontSize = 12.sp)
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Rounded.ContentCopy, "Copy code", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
     }
 }

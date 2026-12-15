@@ -72,6 +72,13 @@ data class DownloadTask(
     val checksumResult: String? = null,
     /** True when it failed for a network reason and should retry when the connection is back. */
     val autoRetry: Boolean = false,
+    /** Extra request headers the site needs (Bear passes the ones yt-dlp found). */
+    val headers: Map<String, String> = emptyMap(),
+    /** The sound track when a site serves video and sound as two files: fetched too and joined into this file. */
+    val audioUrl: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
+    /** What was done to the file after downloading ("Joined", "MKV → MP4 converted"), or what is being done now. */
+    val note: String? = null,
 ) {
     val downloadedBytes: Long get() = parts.sumOf { it.downloaded }
 
@@ -91,9 +98,14 @@ data class DownloadTask(
  * and the free connection takes the second half. Slow parts never hold up the end of a download.
  */
 object DownloadPlanner {
+    /** The smallest piece a running part is cut down to when an idle connection takes half of it. */
     const val MIN_PART_BYTES = 512L * 1024
+    /** The smallest piece a file is first split into: a smaller one spends more time on its handshake than on data. */
+    const val MIN_INITIAL_PART_BYTES = 2L * 1024 * 1024
+    /** A part that would finish within this time at its own speed is left alone instead of being cut. */
+    const val SPLIT_HORIZON_MS = 12_000L
 
-    fun initialParts(totalBytes: Long, resumable: Boolean, maxParts: Int, minPartBytes: Long = MIN_PART_BYTES): List<DownloadPart> {
+    fun initialParts(totalBytes: Long, resumable: Boolean, maxParts: Int, minPartBytes: Long = MIN_INITIAL_PART_BYTES): List<DownloadPart> {
         if (totalBytes <= 0 || !resumable) return listOf(DownloadPart(0, 0, if (totalBytes > 0) totalBytes - 1 else -1))
         val count = (totalBytes / minPartBytes).coerceIn(1, maxParts.coerceIn(1, 32).toLong()).toInt()
         val size = totalBytes / count
@@ -109,14 +121,25 @@ object DownloadPlanner {
      * the cut keeps the first half with its connection. Returns null when nothing is worth splitting.
      * The returned pair is (parts with the shortened donor, the new part).
      */
-    fun split(parts: List<DownloadPart>, minPartBytes: Long = MIN_PART_BYTES): Pair<List<DownloadPart>, DownloadPart>? {
-        val donor = parts.filter { it.end >= 0 && !it.isDone }.maxByOrNull { it.remaining } ?: return null
+    fun split(
+        parts: List<DownloadPart>,
+        minPartBytes: Long = MIN_PART_BYTES,
+        worthCutting: (DownloadPart) -> Boolean = { true },
+    ): Pair<List<DownloadPart>, DownloadPart>? {
+        val donor = parts.filter { it.end >= 0 && !it.isDone && worthCutting(it) }.maxByOrNull { it.remaining } ?: return null
         if (donor.remaining < minPartBytes * 2) return null
         val mid = donor.position + donor.remaining / 2
         val newPart = DownloadPart(parts.maxOf { it.index } + 1, mid, donor.end)
         val updated = parts.map { if (it.index == donor.index) it.copy(end = mid - 1) else it } + newPart
         return updated to newPart
     }
+
+    /**
+     * True when cutting a running part pays off: at [bytesPerSecond] it would still need longer than
+     * [SPLIT_HORIZON_MS] to finish [remaining] bytes. A part with no speed measured yet is always worth it.
+     */
+    fun shouldSplit(remaining: Long, bytesPerSecond: Long): Boolean =
+        remaining >= MIN_PART_BYTES * 2 && (bytesPerSecond <= 0 || bytesPerSecond * SPLIT_HORIZON_MS / 1000 < remaining)
 
     /** Parts that still need bytes and are not being fetched right now. */
     fun pending(parts: List<DownloadPart>, busy: Set<Int>): List<DownloadPart> = parts.filter { !it.isDone && it.index !in busy }
@@ -166,12 +189,16 @@ class SpeedMeter(private val windowMs: Long = 3_000) {
 /** Sort orders for the downloads list and the captured-files list. */
 @Serializable
 enum class CaptureSort(val label: String) {
-    Default("Default"), DetectedDesc("Newest found"), DetectedAsc("Oldest found"),
+    /** Like 1DM+: the biggest file (the real video) on top, the 1 KB pieces at the bottom. */
+    Default("Largest first"), DetectedDesc("Newest found"), DetectedAsc("Oldest found"),
     SizeDesc("Size: largest"), SizeAsc("Size: smallest"), NameAsc("Name A–Z"), NameDesc("Name Z–A"),
     VideoFirst("Video first"), AudioFirst("Audio first");
 
     fun apply(items: List<CapturedMedia>): List<CapturedMedia> = when (this) {
-        Default, DetectedDesc -> items.sortedByDescending { it.capturedAt }
+        // Streams have no size but are the page's videos, so they lead; files still being measured come last.
+        // Same size: the newest found first, so a fresh catch is easy to spot.
+        Default -> items.sortedWith(compareBy<CapturedMedia>({ if (it.kind == MediaKind.Stream) 0 else if (it.sizeBytes != null) 1 else 2 }, { -(it.sizeBytes ?: 0) }, { -it.capturedAt }))
+        DetectedDesc -> items.sortedByDescending { it.capturedAt }
         DetectedAsc -> items.sortedBy { it.capturedAt }
         SizeDesc -> items.sortedByDescending { it.sizeBytes ?: -1 }
         SizeAsc -> items.sortedBy { it.sizeBytes ?: Long.MAX_VALUE }

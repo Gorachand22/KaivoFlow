@@ -1,5 +1,7 @@
 package com.kaivoflow.feature.browser.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -43,10 +43,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaivoflow.core.browser.CaptureFilter
 import com.kaivoflow.core.browser.CapturedMedia
+import com.kaivoflow.core.browser.MediaSniffer
 import com.kaivoflow.core.browser.MediaKind
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.browser.formatBytes
@@ -87,6 +86,8 @@ internal fun CapturedSheetContent(
     onShare: (CapturedMedia) -> Unit,
     onRemove: (CapturedMedia) -> Unit,
     onClearAll: () -> Unit,
+    onBear: () -> Unit = {},
+    onHawk: () -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     var showFilter by remember { mutableStateOf(false) }
@@ -113,6 +114,20 @@ internal fun CapturedSheetContent(
                 }
             }
             BrowserIconButton(Icons.Rounded.FilterList, "Filter", { showFilter = !showFilter }, tint = if (filter.isActive) colors.royalGold else colors.inkPrimary)
+        }
+        // When the list misses the video: Bear asks yt-dlp, Hawk records what the player plays.
+        if (!allResources) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HelperChip("🐻", "Bear", "Find with yt-dlp", onBear, Modifier.weight(1f))
+            HelperChip("🦅", "Hawk", "Record the playing video", onHawk, Modifier.weight(1f))
+        }
+        // Instagram, Facebook and YouTube send the picture and the sound as separate files: say so before a silent download.
+        if (!allResources && items.any { MediaSniffer.splitTracksHost(it.url) }) {
+            Text(
+                "This site sends picture and sound as separate files, so these may be silent or sound only. For one file with sound, tap 🐻 Bear.",
+                color = colors.inkSecondary, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+                    .background(colors.imperialAmethyst.copy(alpha = 0.15f)).clickable(onClick = onBear).padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
         AnimatedVisibility(items.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -278,7 +293,21 @@ private fun FilterField(label: String, value: String, modifier: Modifier = Modif
     }
 }
 
-@Suppress("unused")
-private val unusedShape = CircleShape
-@Suppress("unused")
-private fun unusedFill() = Modifier.fillMaxSize()
+
+/** One of the two helpers shown above the list when a video is not caught directly. */
+@Composable
+private fun HelperChip(emoji: String, title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = KaivoTheme.colors
+    Row(
+        modifier.clip(RoundedCornerShape(16.dp)).background(colors.surfaceCard.copy(alpha = 0.72f))
+            .border(1.dp, colors.royalGold.copy(alpha = 0.35f), RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(emoji, fontSize = 22.sp)
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(title, color = colors.inkPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            Text(subtitle, color = colors.inkMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

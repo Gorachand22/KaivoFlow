@@ -7,7 +7,6 @@ import com.kaivoflow.core.browser.DownloadStatus
 import com.kaivoflow.core.browser.MediaKind
 import com.kaivoflow.core.browser.MediaSniffer
 import com.kaivoflow.core.browser.SiteScript
-import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.feature.browser.data.BrowserSettingsStore
 import com.kaivoflow.feature.browser.download.DownloadEngine
 import com.kaivoflow.feature.browser.download.DownloadOutput
@@ -44,10 +43,8 @@ class ScriptHost @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    /** The tab being recorded, if any; the recorder is injected into its pages. */
+    /** The tab the RPA studio is recording in, if any; [recordingScript] (its recorder) is injected into its pages. */
     @Volatile var recordingTab: String? = null
-
-    /** A recorder of its own for [recordingTab] (the RPA studio's), instead of the browser's automation recorder. */
     @Volatile var recordingScript: String? = null
 
     private data class Active(val tabId: String, val portId: String, val fileName: String, val rid: String)
@@ -64,12 +61,35 @@ class ScriptHost @Inject constructor(
             val installedRev = runCatching { revFile.readText().trim().toInt() }.getOrDefault(0)
             if (!store.hasPack(SOCIAL_PACK) || installedRev < SOCIAL_PACK_REVISION) runCatching {
                 val wasOff = store.scripts.value.filter { it.source == "pack:$SOCIAL_PACK" && !it.enabled }.map { it.name }.toSet()
-                store.installAssetPack(SOCIAL_PACK).forEach { s -> if (s.name in wasOff) store.setEnabled(s.id, false) }
+                store.installAssetPack(SOCIAL_PACK).scripts.forEach { s -> if (s.name in wasOff) store.setEnabled(s.id, false) }
                 revFile.parentFile?.mkdirs(); revFile.writeText(SOCIAL_PACK_REVISION.toString())
             }
             // Pack scripts save into the global download folder, not a folder named after the pack.
             store.scripts.value.filter { it.source == "pack:$SOCIAL_PACK" && it.downloadFolder.isNotBlank() }.forEach { store.update(it.copy(downloadFolder = "")) }
+            moveOldUserScripts()
         }
+    }
+
+    /** Scripts an older build kept in Browser settings move into Site scripts once, keeping their pages and on/off. */
+    private fun moveOldUserScripts() {
+        val old = settingsStore.settings.value.userScripts
+        if (old.isEmpty()) return
+        old.forEach { us ->
+            runCatching {
+                val code = if (Regex("//\\s*==UserScript==").containsMatchIn(us.code)) us.code else buildString {
+                    appendLine("// ==UserScript==")
+                    appendLine("// @name     ${us.name.lines().first().ifBlank { "My script" }}")
+                    us.matches.ifEmpty { listOf("*") }.forEach { appendLine("// @match    $it") }
+                    us.excludes.forEach { appendLine("// @exclude  $it") }
+                    appendLine("// ==/UserScript==")
+                    appendLine()
+                    append(us.code)
+                }
+                val s = store.addCode(code, us.name, source = "moved")
+                if (!us.enabled) store.setEnabled(s.id, false)
+            }
+        }
+        settingsStore.update { it.copy(userScripts = emptyList()) }
     }
 
     fun scriptsFor(url: String?): List<SiteScript> = if (url == null) emptyList() else store.scripts.value.filter { it.appliesTo(url) }
@@ -78,15 +98,18 @@ class ScriptHost @Inject constructor(
 
     override fun injectionsFor(tabId: String, url: String): List<String> {
         val out = mutableListOf<String>()
-        if (settingsStore.settings.value.siteScriptsEnabled) {
+        val settings = settingsStore.settings.value
+        // A script hands the engine one file at a time; the engine itself splits that file over many connections.
+        val parallel = 1
+        if (settings.siteScriptsEnabled) {
             scriptsFor(url).forEach { s ->
                 val code = s.js.mapNotNull { store.read(s, it) }.joinToString("\n;\n")
                 if (code.isBlank()) return@forEach
                 val css = s.css.mapNotNull { store.read(s, it) }.joinToString("\n")
-                out += ScriptRuntime.injection(s, code, css, store.storage(s.id))
+                out += ScriptRuntime.injection(s, code, css, store.storage(s.id), parallel)
             }
         }
-        if (recordingTab == tabId) out += recordingScript ?: RpaScripts.RECORDER
+        if (recordingTab == tabId) recordingScript?.let { out += it }
         return out
     }
 
@@ -99,7 +122,8 @@ class ScriptHost @Inject constructor(
         val rid = msg.optString("rid")
         when {
             type == "PING" -> reply(tabId, portId, JSONObject().put("type", "PONG"))
-            action == "PROBE_NEAT" || action == "CHECK_ENGINES" -> reply(tabId, portId, JSONObject().put("type", "NEAT_STATUS").put("available", false).put("neat", false))
+            // Scripts written for a desktop download manager get KaivoFlow's own multi-part engine in its place.
+            action == "PROBE_NEAT" || action == "CHECK_ENGINES" -> reply(tabId, portId, JSONObject().put("type", "NEAT_STATUS").put("available", true).put("neat", true))
             action == "DOWNLOAD_FILE" || action == "DOWNLOAD_WITH_NEAT" -> startDownload(tabId, scriptId, portId, msg)
             action == "CANCEL_DOWNLOAD" -> {
                 val file = msg.optString("filename")
@@ -199,6 +223,11 @@ class ScriptHost @Inject constructor(
         scope.launch {
             var lastBytes = 0L
             var lastTime = System.currentTimeMillis()
+            // A file that sits at the same size while "downloading" is restarted, then given up on, so a batch
+            // that waits for each file never hangs on one.
+            var movedAt = lastTime
+            var movedBytes = -1L
+            var restarts = 0
             while (isActive) {
                 delay(400)
                 val a = active[id] ?: return@launch
@@ -209,6 +238,17 @@ class ScriptHost @Inject constructor(
                 val speed = downloads.speeds.value[id] ?: if (now > lastTime) ((bytes - lastBytes) * 1000 / (now - lastTime)) else 0
                 lastBytes = bytes; lastTime = now
                 val total = if (t.totalBytes > 0) t.totalBytes else 0
+                if (t.status != DownloadStatus.Downloading || bytes != movedBytes) { movedBytes = bytes; movedAt = now }
+                else if (now - movedAt > STALL_MS) {
+                    movedAt = now
+                    if (restarts++ < 2) { downloads.pause(id); downloads.resume(id) }
+                    else {
+                        active.remove(id)
+                        downloads.pause(id)
+                        reply(a.tabId, a.portId, JSONObject().put("type", "ERROR").put("filename", a.fileName).put("rid", a.rid).put("error", "The server stopped sending this file"))
+                        return@launch
+                    }
+                }
                 when (t.status) {
                     DownloadStatus.Completed -> {
                         active.remove(id)
@@ -243,11 +283,12 @@ class ScriptHost @Inject constructor(
         main.post { engine.evaluate(tabId, ScriptRuntime.dispatch(portId, msg.toString())) }
     }
 
-    @Suppress("unused") private fun hostOf(u: String) = UrlResolver.hostOf(u)
 
     companion object {
         const val SOCIAL_PACK = "social"
         /** Bump when the bundled scripts change, so installed copies are refreshed. */
-        const val SOCIAL_PACK_REVISION = 2
+        const val SOCIAL_PACK_REVISION = 7
+        /** How long a file may download without a single new byte before it is restarted. */
+        private const val STALL_MS = 40_000L
     }
 }

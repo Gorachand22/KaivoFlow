@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Websites can ask for the microphone (calls, voice search). Granted per site, only when the person allows it. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Downloads keep Wi-Fi at full speed and the CPU awake while they run (see DownloadLocks). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Saving to Download/ needs this only before Android 10. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -41,15 +43,6 @@
         <receiver
             android:name=".download.DownloadAlarmReceiver"
             android:exported="false" />
-
-        <!-- Scheduled browser automations: the alarm starts the service, which runs them in a hidden tab. -->
-        <receiver
-            android:name=".automation.RpaAlarmReceiver"
-            android:exported="false" />
-        <service
-            android:name=".automation.RpaService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
 
         <!-- Shares images and saved pages with other apps. -->
         <provider

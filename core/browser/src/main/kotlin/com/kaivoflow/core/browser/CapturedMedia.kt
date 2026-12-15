@@ -38,8 +38,13 @@ data class CaptureList(val items: List<CapturedMedia> = emptyList()) {
             if (merged == items[existing]) return this
             return CaptureList(items.toMutableList().also { it[existing] = merged })
         }
-        return CaptureList((listOf(media) + items).take(max))
+        // A stream's pieces are noise once its playlist is known: offer the whole stream, not one ".ts" chunk.
+        if (isPiece(media) && items.any { it.kind == MediaKind.Stream }) return this
+        val rest = if (media.kind == MediaKind.Stream) items.filterNot(::isPiece) else items
+        return CaptureList((listOf(media) + rest).take(max))
     }
+
+    private fun isPiece(m: CapturedMedia) = m.kind == MediaKind.Video && MediaSniffer.extensionOf(m.url) in setOf("ts", "m4s")
 
     fun remove(url: String): CaptureList = CaptureList(items.filterNot { keyOf(it.url) == keyOf(url) })
 
@@ -47,7 +52,7 @@ data class CaptureList(val items: List<CapturedMedia> = emptyList()) {
 
     companion object {
         const val MAX_ITEMS = 300
-        fun keyOf(url: String) = url.substringBefore('#')
+        fun keyOf(url: String) = MediaSniffer.wholeFile(url.substringBefore('#'))
     }
 }
 

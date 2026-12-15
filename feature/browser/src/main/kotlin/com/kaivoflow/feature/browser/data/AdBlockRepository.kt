@@ -53,6 +53,8 @@ data class FilterListStatus(
 class AdBlockRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsStore: BrowserSettingsStore,
+    /** Scriptlet code and redirect stand-ins the lists refer to. */
+    val resources: ShieldResources,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val dir = File(context.filesDir, "browser/filters").apply { mkdirs() }
@@ -69,6 +71,14 @@ class AdBlockRepository @Inject constructor(
     private val _cosmeticCount = MutableStateFlow(current.cosmeticCount)
     val cosmeticCount: StateFlow<Int> = _cosmeticCount.asStateFlow()
 
+    private val _scriptletCount = MutableStateFlow(0)
+    /** Site scripts (`##+js`) the lists define, e.g. the ones that strip ads from YouTube's player data. */
+    val scriptletCount: StateFlow<Int> = _scriptletCount.asStateFlow()
+
+    /** Bumped each time a new blocker is in place, so page scripts built from the old one are rebuilt. */
+    @Volatile var generation: Int = 0
+        private set
+
     private val _status = MutableStateFlow(readStatus())
     val status: StateFlow<Map<String, FilterListStatus>> = _status.asStateFlow()
 
@@ -76,6 +86,9 @@ class AdBlockRepository @Inject constructor(
     val building: StateFlow<Boolean> = _building.asStateFlow()
 
     init {
+        // Older installs had separate EasyList / uBlock lists: fold them into Brave's combined default lists.
+        settingsStore.update { s -> FilterListConfig.migrate(s.filterLists).let { m -> if (m == s.filterLists) s else s.copy(filterLists = m) } }
+        scope.launch(Dispatchers.IO) { resources.load() }
         @OptIn(FlowPreview::class)
         settingsStore.settings
             .map { Triple(it.filterLists.filter { l -> l.enabled }.map { l -> l.id }, it.customBlockRules, it.blockAds) }
@@ -91,12 +104,19 @@ class AdBlockRepository @Inject constructor(
                 !File(dir, "${list.id}.txt").exists() || (s.autoUpdateFilterLists && System.currentTimeMillis() - (st?.updatedAt ?: 0) > UPDATE_EVERY_MS)
             }
             if (stale.isNotEmpty()) updateLists(stale)
+            if (s.blockAds && resources.stale(if (s.autoUpdateFilterLists) UPDATE_EVERY_MS else Long.MAX_VALUE / 2)) {
+                withContext(Dispatchers.IO) { runCatching { resources.update() } }
+            }
         }
     }
 
     /** Downloads [lists] (all enabled ones when null) and rebuilds the blocker. */
     fun update(lists: List<FilterListConfig>? = null) {
-        scope.launch { updateLists(lists ?: settingsStore.settings.value.filterLists.filter { it.enabled }) }
+        scope.launch {
+            updateLists(lists ?: settingsStore.settings.value.filterLists.filter { it.enabled })
+            // "Update now" for all lists refreshes the scriptlet code too.
+            if (lists == null) withContext(Dispatchers.IO) { runCatching { resources.update() } }
+        }
     }
 
     fun addCustomList(name: String, url: String) {
@@ -138,26 +158,71 @@ class AdBlockRepository @Inject constructor(
         rebuild()
     }
 
+    /**
+     * Downloads every file of [list] and joins them into one cached list (a failed file fails the whole list).
+     * Each file is kept separately with its ETag / Last-Modified, so an update only fetches files that changed
+     * (the server answers 304 for the rest).
+     */
     private fun download(list: FilterListConfig): Long {
-        val conn = URL(list.url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KaivoBrowser")
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            val tmp = File(dir, "${list.id}.tmp")
-            conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            if (tmp.length() < 64) { tmp.delete(); error("Empty list") }
-            val target = File(dir, "${list.id}.txt")
-            target.delete()
-            tmp.renameTo(target)
-            return target.length()
-        } finally {
-            conn.disconnect()
+        val partsDir = File(dir, "parts").apply { mkdirs() }
+        val meta = readMeta()
+        val parts = list.urls.map { url ->
+            val part = File(partsDir, partName(url))
+            val conn = URL(url).openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 30_000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KaivoBrowser")
+                if (part.exists() && part.length() > 0) meta[url]?.let { (etag, modified) ->
+                    if (etag.isNotEmpty()) conn.setRequestProperty("If-None-Match", etag)
+                    if (modified.isNotEmpty()) conn.setRequestProperty("If-Modified-Since", modified)
+                }
+                val code = conn.responseCode
+                when {
+                    code == HttpURLConnection.HTTP_NOT_MODIFIED && part.exists() -> Unit
+                    code in 200..299 -> {
+                        val tmp = File(part.path + ".tmp")
+                        conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                        if (tmp.length() < 16) { tmp.delete(); error("Empty file (${url.substringAfterLast('/')})") }
+                        part.delete(); tmp.renameTo(part)
+                        meta[url] = (conn.getHeaderField("ETag").orEmpty()) to (conn.getHeaderField("Last-Modified").orEmpty())
+                    }
+                    else -> error("HTTP $code (${url.substringAfterLast('/')})")
+                }
+            } finally {
+                conn.disconnect()
+            }
+            part
         }
+        writeMeta(meta)
+        val tmp = File(dir, "${list.id}.tmp")
+        tmp.outputStream().buffered().use { out -> parts.forEach { p -> p.inputStream().use { it.copyTo(out) }; out.write('\n'.code) } }
+        if (tmp.length() < 64) { tmp.delete(); error("Empty list") }
+        val target = File(dir, "${list.id}.txt")
+        target.delete()
+        tmp.renameTo(target)
+        return target.length()
     }
+
+    private fun partName(url: String): String =
+        java.security.MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }.take(20) + ".txt"
+
+    private val metaFile get() = File(dir, "parts/meta.tsv")
+
+    @Synchronized private fun readMeta(): MutableMap<String, Pair<String, String>> = runCatching {
+        metaFile.readLines().mapNotNull { l -> l.split('\t').takeIf { it.size == 3 }?.let { it[0] to (it[1] to it[2]) } }.toMap(HashMap())
+    }.getOrDefault(HashMap())
+
+    @Synchronized private fun writeMeta(meta: Map<String, Pair<String, String>>) {
+        // Merge with what other lists wrote meanwhile.
+        val all = readMeta().apply { putAll(meta) }
+        runCatching { metaFile.writeText(all.entries.joinToString("\n") { "${it.key}\t${it.value.first}\t${it.value.second}" }) }
+    }
+
+    private val _buildMs = MutableStateFlow(0L)
+    /** How long the last filter build took (shown in Settings, logged as KaivoShields). */
+    val buildMs: StateFlow<Long> = _buildMs.asStateFlow()
 
     private fun rebuild() {
         rebuildJob?.cancel()
@@ -166,18 +231,30 @@ class AdBlockRepository @Inject constructor(
                 _building.value = true
                 val s: BrowserSettings = settingsStore.settings.value
                 val texts = buildList {
-                    add(AdBlocker.DEFAULT_RULES)
+                    add(AdBlocker.Source(AdBlocker.DEFAULT_RULES))
                     s.filterLists.filter { it.enabled }.forEach { list ->
-                        File(dir, "${list.id}.txt").takeIf { it.exists() }?.let { f -> runCatching { add(f.readText()) } }
+                        File(dir, "${list.id}.txt").takeIf { it.exists() }?.let { f ->
+                            runCatching { add(AdBlocker.Source(f.readText(), trusted = list.trusted && list.builtIn, firstParty = list.id == FIRST_PARTY_LIST)) }
+                        }
                     }
-                    if (s.customBlockRules.isNotBlank()) add(s.customBlockRules)
+                    if (s.customBlockRules.isNotBlank()) add(AdBlocker.Source(s.customBlockRules))
                 }
-                val built = runCatching { AdBlocker.build(texts) }.getOrNull()
+                val started = android.os.SystemClock.elapsedRealtime()
+                val built = runCatching { AdBlocker.buildSources(texts) }.getOrNull()
+                _buildMs.value = android.os.SystemClock.elapsedRealtime() - started
+                android.util.Log.i("KaivoShields", "Filters built in ${_buildMs.value} ms: ${built?.ruleCount} network, ${built?.cosmeticCount} cosmetic, ${built?.scriptletCount} scriptlets from ${texts.size} sources")
                 if (built != null) {
                     current = built
+                    generation++
                     _ruleCount.value = built.ruleCount
                     _cosmeticCount.value = built.cosmeticCount
+                    _scriptletCount.value = built.scriptletCount
                 }
+                // Files of lists that no longer exist (older builds' separate EasyList / uBlock copies) are removed.
+                val ids = s.filterLists.map { it.id }.toSet()
+                dir.listFiles { f -> f.name.endsWith(".txt") && !f.name.startsWith("brave-https") && f.name.removeSuffix(".txt") !in ids }?.forEach { it.delete() }
+                val usedParts = s.filterLists.flatMap { it.urls }.map(::partName).toSet()
+                File(dir, "parts").listFiles { f -> f.name.endsWith(".txt") && f.name !in usedParts }?.forEach { it.delete() }
                 _building.value = false
             }
         }
@@ -196,5 +273,6 @@ class AdBlockRepository @Inject constructor(
 
     companion object {
         const val UPDATE_EVERY_MS = 4L * 24 * 60 * 60 * 1000
+        private const val FIRST_PARTY_LIST = "brave-firstparty"
     }
 }

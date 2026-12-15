@@ -33,6 +33,7 @@ import javax.inject.Inject
 class DownloadService : Service() {
 
     @Inject lateinit var engine: DownloadEngine
+    @Inject lateinit var torrents: com.kaivoflow.feature.browser.torrent.TorrentEngine
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -51,10 +52,16 @@ class DownloadService : Service() {
             while (isActive) {
                 val tasks = engine.tasks.value
                 val active = tasks.filter { it.status.isActive || it.status == DownloadStatus.Queued }
-                if (active.isEmpty()) idle++ else idle = 0
+                // Torrents that are downloading or sharing keep the service (and their notification) alive too.
+                val torrentsOn = torrents.items.value.filter { it.phase.active }
+                if (active.isEmpty() && torrentsOn.isEmpty()) idle++ else idle = 0
                 if (idle >= 3) { shown.forEach { nm.cancel(DownloadNotifications.idFor(it)) }; stopSelf(); break }
                 runCatching {
-                    nm.notify(DownloadNotifications.ONGOING_ID, DownloadNotifications.ongoing(this@DownloadService, active, engine.speeds.value))
+                    nm.notify(
+                        DownloadNotifications.ONGOING_ID,
+                        if (active.isEmpty() && torrentsOn.isNotEmpty()) DownloadNotifications.torrents(this@DownloadService, torrentsOn)
+                        else DownloadNotifications.ongoing(this@DownloadService, active, engine.speeds.value),
+                    )
                     // One notification per running file, with its own progress and Pause / Stop, like a download manager.
                     active.forEach { t ->
                         nm.notify(DownloadNotifications.idFor(t.id), DownloadNotifications.perFile(this@DownloadService, t, engine.speeds.value[t.id] ?: 0))
@@ -70,11 +77,11 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(EXTRA_ID)
         when (intent?.action) {
-            ACTION_PAUSE_ALL -> engine.pauseAll()
+            ACTION_PAUSE_ALL -> { engine.pauseAll(); torrents.pauseAll() }
             ACTION_START_ALL -> engine.resumeAll()
             ACTION_PAUSE -> id?.let(engine::pause)
             ACTION_STOP -> id?.let { engine.pause(it); NotificationManagerCompat.from(this).cancel(DownloadNotifications.idFor(it)) }
-            ACTION_EXIT -> { engine.pauseAll(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+            ACTION_EXIT -> { engine.pauseAll(); torrents.pauseAll(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         }
         return START_NOT_STICKY
     }
@@ -138,6 +145,38 @@ internal object DownloadNotifications {
 
     private const val GROUP = "kaivo_downloads"
 
+    /** The live notification while only torrents run. */
+    fun torrents(context: Context, items: List<com.kaivoflow.feature.browser.torrent.TorrentItem>): Notification {
+        val down = items.sumOf { it.downBps }
+        val up = items.sumOf { it.upBps }
+        val known = items.filter { it.totalBytes > 0 }
+        val progress = if (known.isEmpty()) -1 else ((known.sumOf { it.doneBytes } * 100) / known.sumOf { it.totalBytes }.coerceAtLeast(1)).toInt()
+        return NotificationCompat.Builder(context, CHANNEL_ACTIVE)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(if (items.size == 1) items.first().name else "${items.size} torrents")
+            .setContentText("↓ ${formatBytes(down)}/s · ↑ ${formatBytes(up)}/s · ${items.sumOf { it.peers }} peers")
+            .setOnlyAlertOnce(true).setSilent(true).setOngoing(true)
+            .setContentIntent(launchApp(context))
+            .setProgress(100, progress.coerceIn(0, 100), progress < 0)
+            .addAction(0, "Stop all", action(context, DownloadService.ACTION_PAUSE_ALL, null, 1))
+            .addAction(0, "Exit", action(context, DownloadService.ACTION_EXIT, null, 3))
+            .build()
+    }
+
+    fun torrentDone(context: Context, name: String, bytes: Long) {
+        runCatching {
+            ensureChannels(context)
+            val n = NotificationCompat.Builder(context, CHANNEL_DONE)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(name)
+                .setContentText("Torrent downloaded" + if (bytes > 0) " · ${formatBytes(bytes)}" else "")
+                .setAutoCancel(true)
+                .setContentIntent(launchApp(context))
+                .build()
+            NotificationManagerCompat.from(context).notify(("torrent:" + name).hashCode(), n)
+        }
+    }
+
     fun idFor(taskId: String) = 48_000 + (taskId.hashCode() and 0x3FFF)
 
     private fun action(context: Context, act: String, id: String?, code: Int): PendingIntent =
@@ -193,6 +232,4 @@ internal object DownloadNotifications {
         return PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    @Suppress("unused")
-    fun eta(task: DownloadTask, speed: Long) = SpeedMeter.formatEta(SpeedMeter.etaSeconds(task.totalBytes - task.downloadedBytes, speed))
 }

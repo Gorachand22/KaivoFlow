@@ -42,8 +42,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DragIndicator
@@ -60,7 +72,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -94,6 +105,9 @@ import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.design.KaivoTheme
 import com.kaivoflow.feature.browser.PageState
 
+/** Which tabs have their page in memory (null: not known), for the "Sleeping" mark. */
+private val LocalLiveTabs = androidx.compose.runtime.compositionLocalOf<Set<String>?> { null }
+
 /** Everything the tab switcher can do. */
 internal class TabActions(
     val select: (String) -> Unit,
@@ -112,6 +126,14 @@ internal class TabActions(
     val closeOthers: (String) -> Unit,
     /** Drag-to-reorder: put a tab before/after a tab or a group card. */
     val reorder: (tabId: String, targetId: String, after: Boolean) -> Unit = { _, _, _ -> },
+    val bookmarkGroup: (String) -> Unit = {},
+    val copyGroupLinks: (String) -> Unit = {},
+    val shareGroup: (String) -> Unit = {},
+    val sortGroup: (String) -> Unit = {},
+    val reloadGroup: (String) -> Unit = {},
+    val duplicateGroup: (String) -> Unit = {},
+    val closeTabs: (Collection<String>) -> Unit = {},
+    val bookmarkTabs: (Collection<String>) -> Unit = {},
 )
 
 @Composable
@@ -143,6 +165,11 @@ internal fun TabsSheetContent(
     actions: TabActions,
     thumbs: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     startGroupId: String? = null,
+    /** Tabs whose page is in memory; the others are asleep and load again when opened. */
+    live: Set<String>? = null,
+    /** Show tabs as a compact list (one row each) instead of a grid of previews. */
+    asList: Boolean = false,
+    onAsList: ((Boolean) -> Unit)? = null,
 ) {
     val colors = KaivoTheme.colors
     var incognito by remember { mutableStateOf(startIncognito) }
@@ -156,6 +183,7 @@ internal fun TabsSheetContent(
     var shownGroupId by remember { mutableStateOf(openGroup?.id) }
     if (openGroup != null) shownGroupId = openGroup.id
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalLiveTabs provides live, LocalTabsAsList provides asList) {
     Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).navigationBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
@@ -164,6 +192,9 @@ internal fun TabsSheetContent(
                     Spacer(Modifier.width(8.dp))
                     Pill("Private  ${tabs.incognitoCount}", incognito, { incognito = true }, icon = Icons.Rounded.VisibilityOff, accent = colors.imperialAmethyst)
                     Spacer(Modifier.weight(1f))
+                    onAsList?.let { set ->
+                        BrowserIconButton(if (asList) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList, if (asList) "Show as grid" else "Show as list", { set(!asList) }, size = 38, tint = colors.inkSecondary)
+                    }
                     BrowserIconButton(Icons.Rounded.Search, "Search tabs", { searching = !searching; if (!searching) query = "" }, size = 38, tint = if (searching) accent else colors.inkSecondary)
                     Text(
                         "Close all",
@@ -255,34 +286,58 @@ internal fun TabsSheetContent(
         }
     }
 }
+}
 
 @Composable
 private fun GroupView(group: TabGroup, members: List<BrowserTab>, tabs: TabsState, pages: Map<String, PageState>, thumbs: Map<String, androidx.compose.ui.graphics.ImageBitmap>, actions: TabActions, onBack: () -> Unit) {
     val colors = KaivoTheme.colors
+    val tint = group.color.color()
     var name by remember(group.id) { mutableStateOf(group.name) }
     var menu by remember { mutableStateOf(false) }
     var showColors by remember { mutableStateOf(false) }
+    // "Select tabs": tick tabs, then act on all of them from the bar at the bottom.
+    var selecting by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    val nameFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    Box(Modifier.fillMaxSize()) {
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            BrowserIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "All tabs", onBack)
-            Box(Modifier.size(18.dp).clip(CircleShape).background(group.color.color()).clickable { showColors = !showColors })
+            BrowserIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "All tabs", { if (selecting) { selecting = false; picked = emptySet() } else onBack() })
+            Box(Modifier.size(18.dp).clip(CircleShape).background(tint).clickable { showColors = !showColors })
             Spacer(Modifier.width(10.dp))
-            BasicTextField(
-                value = name,
-                onValueChange = { name = it; actions.renameGroup(group.id, it) },
-                singleLine = true,
-                textStyle = TextStyle(color = colors.inkPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold),
-                cursorBrush = SolidColor(group.color.color()),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner -> Box { if (name.isEmpty()) Text("${members.size} tabs", color = colors.inkPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); inner() } },
-            )
-            BrowserIconButton(Icons.Rounded.Add, "New tab in this group", { actions.newTabInGroup(group.id) }, tint = group.color.color())
-            Box {
-                BrowserIconButton(Icons.Rounded.MoreVert, "Group options", { menu = true })
-                DropdownMenu(menu, { menu = false }, modifier = Modifier.background(colors.surfaceElevated)) {
-                    MenuItem("Group colour", Icons.Rounded.Edit) { menu = false; showColors = true }
-                    MenuItem("Ungroup", Icons.Rounded.LayersClear) { menu = false; actions.ungroup(group.id); onBack() }
-                    MenuItem("Close group", Icons.Rounded.Close) { menu = false; actions.closeGroup(group.id); onBack() }
+            if (selecting) {
+                Text(if (picked.isEmpty()) "Select tabs" else "${picked.size} selected", color = colors.inkPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    if (picked.size == members.size) "None" else "All", color = tint, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { picked = if (picked.size == members.size) emptySet() else members.map { it.id }.toSet() }.padding(10.dp),
+                )
+            } else {
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it; actions.renameGroup(group.id, it) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.inkPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold),
+                    cursorBrush = SolidColor(tint),
+                    modifier = Modifier.weight(1f).focusRequester(nameFocus),
+                    decorationBox = { inner -> Box { if (name.isEmpty()) Text("${members.size} tabs", color = colors.inkPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); inner() } },
+                )
+                BrowserIconButton(Icons.Rounded.Add, "New tab in this group", { actions.newTabInGroup(group.id) }, tint = tint)
+                Box {
+                    BrowserIconButton(Icons.Rounded.MoreVert, "Group options", { menu = true })
+                    DropdownMenu(menu, { menu = false }, modifier = Modifier.background(colors.surfaceElevated)) {
+                        MenuItem("Select tabs", Icons.Rounded.CheckCircle) { menu = false; selecting = true; picked = emptySet() }
+                        MenuItem("Edit group name", Icons.Rounded.Edit) { menu = false; runCatching { nameFocus.requestFocus() } }
+                        MenuItem("Edit group colour", Icons.Rounded.Palette) { menu = false; showColors = true }
+                        MenuItem("New tab in group", Icons.Rounded.Add) { menu = false; actions.newTabInGroup(group.id) }
+                        MenuItem("Sort tabs by site", Icons.AutoMirrored.Rounded.Sort) { menu = false; actions.sortGroup(group.id) }
+                        MenuItem("Reload all", Icons.Rounded.Refresh) { menu = false; actions.reloadGroup(group.id) }
+                        MenuItem("Bookmark all tabs", Icons.Rounded.BookmarkAdd) { menu = false; actions.bookmarkGroup(group.id) }
+                        MenuItem("Copy all links", Icons.Rounded.Link) { menu = false; actions.copyGroupLinks(group.id) }
+                        MenuItem("Share all links", Icons.Rounded.Share) { menu = false; actions.shareGroup(group.id) }
+                        MenuItem("Duplicate group", Icons.Rounded.ContentCopy) { menu = false; actions.duplicateGroup(group.id) }
+                        MenuItem("Ungroup", Icons.Rounded.LayersClear) { menu = false; actions.ungroup(group.id); onBack() }
+                        MenuItem("Close group", Icons.Rounded.Close) { menu = false; actions.closeGroup(group.id); onBack() }
+                    }
                 }
             }
         }
@@ -298,7 +353,37 @@ private fun GroupView(group: TabGroup, members: List<BrowserTab>, tabs: TabsStat
                 }
             }
         }
-        TabGrid(members.map { SwitcherItem.Single(it) }, tabs, pages, thumbs, group.color.color(), actions, insideGroup = group, onOpenGroup = {})
+        TabGrid(
+            members.map { SwitcherItem.Single(it) }, tabs, pages, thumbs, tint, actions, insideGroup = group, onOpenGroup = {},
+            picked = if (selecting) picked else null,
+            onPick = { id -> picked = if (id in picked) picked - id else picked + id },
+        )
+    }
+        AnimatedVisibility(
+            visible = selecting && picked.isNotEmpty(),
+            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Row(
+                Modifier.padding(12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceCard).border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).padding(6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                SelectionAction("Close", Icons.Rounded.Close, colors.velvetRose) { actions.closeTabs(picked); picked = emptySet(); selecting = false }
+                SelectionAction("Bookmark", Icons.Rounded.BookmarkAdd, tint) { actions.bookmarkTabs(picked); picked = emptySet(); selecting = false }
+                SelectionAction("Ungroup", Icons.Rounded.FolderOff, tint) { picked.forEach(actions.removeFromGroup); picked = emptySet(); selecting = false }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, onClick: () -> Unit) {
+    Column(
+        Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = tint)
+        Text(label, color = KaivoTheme.colors.inkPrimary, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -312,10 +397,15 @@ private fun TabGrid(
     actions: TabActions,
     insideGroup: TabGroup?,
     onOpenGroup: (String) -> Unit,
+    /** Non-null while picking tabs ("Select tabs"): taps tick instead of opening. */
+    picked: Set<String>? = null,
+    onPick: (String) -> Unit = {},
 ) {
     val colors = KaivoTheme.colors
     val haptics = LocalHapticFeedback.current
-    val bounds = remember { mutableStateMapOf<String, Rect>() }
+    // Card positions, read only while dragging. A plain map: a snapshot map was written by every card on every
+    // scroll frame and made the whole grid recompose while scrolling.
+    val bounds = remember { HashMap<String, Rect>() }
     var dragging by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var pointer by remember { mutableStateOf(Offset.Zero) }
@@ -355,12 +445,13 @@ private fun TabGrid(
                 Text("No tabs here", color = colors.inkSecondary)
             }
         }
+        val asList = LocalTabsAsList.current
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            columns = GridCells.Fixed(if (asList) 1 else 2),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (asList) 6.dp else 12.dp),
             userScrollEnabled = dragging == null,
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (picked != null) 96.dp else 4.dp),
         ) {
             items(items, key = { it.key }) { item ->
                 val isDragged = item is SwitcherItem.Single && item.tab.id == dragging
@@ -388,7 +479,8 @@ private fun TabGrid(
                             val tab = item.tab
                             val page = pages[tab.id]
                             Box(
-                                Modifier.pointerInput(tab.id) {
+                                Modifier.pointerInput(tab.id, picked != null) {
+                                    if (picked != null) return@pointerInput
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { start ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -420,8 +512,10 @@ private fun TabGrid(
                                     selected = tab.id == tabs.selectedId,
                                     accent = tab.groupId?.let(tabs::group)?.color?.color() ?: accent,
                                     highlighted = hoverTarget,
-                                    onClick = { actions.select(tab.id) },
-                                    onClose = { actions.close(tab.id) },
+                                    onClick = { if (picked != null) onPick(tab.id) else actions.select(tab.id) },
+                                    onClose = { if (picked != null) onPick(tab.id) else actions.close(tab.id) },
+                                    checked = picked?.contains(tab.id),
+                                    sleeping = LocalLiveTabs.current?.let { live -> tab.id !in live && page?.isStartPage != true && !UrlResolver.isInternal(tab.url) } == true,
                                 )
                                 DropdownMenu(menuFor == tab.id, { menuFor = null }, modifier = Modifier.background(colors.surfaceElevated)) {
                                     if (insideGroup == null) {
@@ -492,7 +586,7 @@ private fun GroupCard(group: TabGroup, members: List<BrowserTab>, pages: Map<Str
             }
         }
         // 2×2 mosaic of the group's tabs
-        Column(Modifier.padding(8.dp).fillMaxWidth().aspectRatio(0.9f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(8.dp).fillMaxWidth().aspectRatio(if (LocalTabsAsList.current) 2.4f else 0.9f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             members.take(4).chunked(2).forEach { row ->
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     row.forEach { t ->
@@ -518,15 +612,52 @@ private fun GroupCard(group: TabGroup, members: List<BrowserTab>, pages: Map<Str
 }
 
 @Composable
-private fun TabCard(title: String, host: String, page: PageState?, thumb: androidx.compose.ui.graphics.ImageBitmap?, selected: Boolean, accent: Color, highlighted: Boolean, onClick: () -> Unit, onClose: () -> Unit) {
+private fun TabCard(title: String, host: String, page: PageState?, thumb: androidx.compose.ui.graphics.ImageBitmap?, selected: Boolean, accent: Color, highlighted: Boolean, onClick: () -> Unit, onClose: () -> Unit, checked: Boolean? = null, sleeping: Boolean = false) {
     val colors = KaivoTheme.colors
     val interaction = remember { MutableInteractionSource() }
+    if (LocalTabsAsList.current) {
+        // List layout: one row per tab, like a vertical tab strip.
+        Row(
+            Modifier
+                .pressScale(interaction)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) accent.copy(alpha = 0.12f) else colors.surfaceCard)
+                .border(if (selected || highlighted || checked == true) 1.5.dp else 1.dp, if (selected || highlighted || checked == true) accent else colors.hairline, RoundedCornerShape(16.dp))
+                .clickable(interaction, androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(width = 44.dp, height = 52.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceElevated), contentAlignment = Alignment.Center) {
+                if (thumb != null) androidx.compose.foundation.Image(thumb, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+                else Favicon(page, host.ifBlank { title }, size = 22)
+                if (sleeping) Box(Modifier.matchParentSize().background(colors.canvasVoid.copy(alpha = 0.4f)))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (sleeping) { Icon(Icons.Rounded.Bedtime, "Sleeping", tint = colors.inkMuted, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(4.dp)) }
+                    if (page?.loading == true) { Box(Modifier.size(6.dp).clip(CircleShape).background(accent)); Spacer(Modifier.width(4.dp)) }
+                    Text(host, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+                when (checked) {
+                    null -> Icon(Icons.Rounded.Close, "Close tab", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
+                    true -> Icon(Icons.Rounded.CheckCircle, "Selected", tint = accent, modifier = Modifier.size(22.dp))
+                    false -> Icon(Icons.Rounded.RadioButtonUnchecked, "Not selected", tint = colors.inkMuted, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+        return
+    }
     Column(
         Modifier
             .pressScale(interaction)
             .clip(RoundedCornerShape(20.dp))
             .background(colors.surfaceCard)
-            .border(if (selected || highlighted) 2.dp else 1.dp, if (selected || highlighted) accent else colors.hairline, RoundedCornerShape(20.dp))
+            .border(if (selected || highlighted || checked == true) 2.dp else 1.dp, if (selected || highlighted || checked == true) accent else colors.hairline, RoundedCornerShape(20.dp))
             .clickable(interaction, androidx.compose.foundation.LocalIndication.current, onClick = onClick),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -534,7 +665,11 @@ private fun TabCard(title: String, host: String, page: PageState?, thumb: androi
             Spacer(Modifier.width(8.dp))
             Text(title, style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Box(Modifier.size(30.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Close, "Close tab", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+                when (checked) {
+                    null -> Icon(Icons.Rounded.Close, "Close tab", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+                    true -> Icon(Icons.Rounded.CheckCircle, "Selected", tint = accent, modifier = Modifier.size(22.dp))
+                    false -> Icon(Icons.Rounded.RadioButtonUnchecked, "Not selected", tint = colors.inkMuted, modifier = Modifier.size(22.dp))
+                }
             }
         }
         Box(
@@ -556,6 +691,21 @@ private fun TabCard(title: String, host: String, page: PageState?, thumb: androi
             if (page?.loading == true) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(accent.copy(alpha = 0.6f)))
             }
+            // Not in memory (put to sleep, or not opened since the app started): it loads again when opened.
+            if (sleeping) {
+                Box(Modifier.matchParentSize().background(colors.canvasVoid.copy(alpha = 0.35f)))
+                Row(
+                    Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(50)).background(colors.surfaceElevated.copy(alpha = 0.92f)).padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Bedtime, null, tint = colors.inkSecondary, modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sleeping", color = colors.inkSecondary, fontSize = 10.sp)
+                }
+            }
         }
     }
 }
+
+/** True while the switcher shows tabs as a list. */
+internal val LocalTabsAsList = androidx.compose.runtime.staticCompositionLocalOf { false }

@@ -109,7 +109,9 @@ internal object DownloadFiles {
     fun rename(context: Context, contentUri: String?, path: String?, name: String): Pair<String, String?>? = runCatching {
         if (contentUri != null) {
             val uri = Uri.parse(contentUri)
-            context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+            // A new extension needs its type too, or MediaStore keeps the old one and adds its extension back ("x.mp4.mkv").
+            val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name); type?.let { put(MediaStore.MediaColumns.MIME_TYPE, it) } }, null, null)
             val actual = context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: name
             actual to null
         } else {

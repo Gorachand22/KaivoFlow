@@ -28,9 +28,17 @@ coroutinesTest = "1.8.1"
 androidxTestJunit = "1.2.1"
 webkit = "1.12.1"
 zxing = "3.5.3"
+# 1.4.x is the newest line that builds with compileSdk 34.
+media3 = "1.4.1"
 okhttp = "4.12.0"
+cronetPlay = "18.1.0"
+cronetOkhttp = "0.1.0"
+libtorrent4j = "2.1.0-39"
 
 [libraries]
+media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
+media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
+media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 # Jetpack Compose (BOM managed)
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
@@ -82,6 +90,9 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+cronet-play = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "cronetPlay" }
+libtorrent4j = { group = "org.libtorrent4j", name = "libtorrent4j", version.ref = "libtorrent4j" }
+cronet-okhttp = { group = "com.google.net.cronet", name = "cronet-okhttp", version.ref = "cronetOkhttp" }
 
 # Dependency injection
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }

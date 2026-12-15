@@ -21,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -71,6 +72,11 @@ data class NewDownload(
     val startPaused: Boolean = false,
     /** Folder under Download/ for this file (site scripts choose their own); null = by type. */
     val folder: String? = null,
+    /** Request headers the site needs (from Bear). */
+    val headers: Map<String, String> = emptyMap(),
+    /** A separate sound file to fetch and join into this one. */
+    val audioUrl: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -87,30 +93,39 @@ data class NewDownload(
  */
 @Singleton
 class DownloadEngine @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @ApplicationContext internal val context: Context,
     private val settingsStore: BrowserSettingsStore,
+    /** Made with the engine so the network-engine setting is in force before the first download. */
+    internal val cronet: CronetSetup,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storeFile = File(context.filesDir, "browser/downloads.json")
     private val serializer = ListSerializer(DownloadTask.serializer())
     private val mutex = Mutex()
 
-    private val _tasks = MutableStateFlow(load())
+    internal val _tasks = MutableStateFlow(load())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
 
-    private val _speeds = MutableStateFlow<Map<String, Long>>(emptyMap())
+    internal val _speeds = MutableStateFlow<Map<String, Long>>(emptyMap())
     val speeds: StateFlow<Map<String, Long>> = _speeds.asStateFlow()
 
     private val jobs = ConcurrentHashMap<String, Job>()
-    private val connections = ConcurrentHashMap<String, CopyOnWriteArraySet<Http.Conn>>()
+    internal val connections = ConcurrentHashMap<String, CopyOnWriteArraySet<Http.Conn>>()
     /** The probe's response, kept open so the first part starts streaming at once instead of reconnecting. */
     private val firstConns = ConcurrentHashMap<String, Http.Conn>()
-    private val meters = ConcurrentHashMap<String, SpeedMeter>()
+    /** Where a download's link redirects to: parts go there straight, skipping a redirect per connection. */
+    private val resolvedUrls = ConcurrentHashMap<String, String>()
+    /** How many connections each server accepted at once, learned while downloading, so its next file starts there. */
+    private val hostLimits = ConcurrentHashMap<String, Int>()
+    internal val meters = ConcurrentHashMap<String, SpeedMeter>()
     @Volatile private var lastSave = 0L
+    private val savePending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val saveThread = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "kaivo-downloads-save").apply { isDaemon = true } }
 
-    private val settings: BrowserSettings get() = settingsStore.settings.value
+    internal val settings: BrowserSettings get() = settingsStore.settings.value
 
     private val device = DeviceMonitor(context) { schedule() }
+    private val locks = DownloadLocks(context)
 
     init {
         // Downloads that were running when the app was killed go back to the queue.
@@ -139,7 +154,7 @@ class DownloadEngine @Inject constructor(
         val task = DownloadTask(
             id = id,
             url = request.url,
-            fileName = MediaSniffer.sanitize(if (stream) request.fileName.substringBeforeLast('.') + ".ts" else request.fileName),
+            fileName = MediaSniffer.sanitize(if (stream) streamStem(request.fileName) + ".ts" else request.fileName),
             kind = kind,
             folder = request.folder?.trim('/')?.takeIf { it.isNotBlank() } ?: folderFor(s, kind),
             mime = request.mime,
@@ -154,6 +169,9 @@ class DownloadEngine @Inject constructor(
             scheduledAt = request.scheduledAt,
             wifiOnly = request.wifiOnly,
             expectedChecksum = request.expectedChecksum?.takeIf { it.isNotBlank() },
+            headers = request.headers,
+            audioUrl = request.audioUrl,
+            audioHeaders = request.audioHeaders,
             status = when {
                 request.startPaused -> DownloadStatus.Paused
                 request.scheduledAt > System.currentTimeMillis() -> DownloadStatus.Scheduled
@@ -309,6 +327,7 @@ class DownloadEngine @Inject constructor(
                 val limit = s.maxConcurrentDownloads.coerceIn(1, 10)
                 val queued = _tasks.value.filter { it.status == DownloadStatus.Queued && !jobs.containsKey(it.id) }.reversed()
                 queued.take((limit - running).coerceAtLeast(0)).forEach { start(it.id) }
+                locks.hold(jobs.isNotEmpty())
                 ensureService()
                 DownloadAlarm.set(context, _tasks.value.filter { it.status == DownloadStatus.Scheduled }.minOfOrNull { it.scheduledAt })
             }
@@ -320,7 +339,20 @@ class DownloadEngine @Inject constructor(
             try {
                 update(id) { it.copy(status = DownloadStatus.Connecting, error = null) }
                 val task = _tasks.value.first { it.id == id }
-                if (task.stream != null) runStream(id) else runFile(id)
+                coroutineScope {
+                    // The sound file (when a site serves it apart) downloads at the same time as the picture.
+                    val sound = task.audioUrl?.let { url -> async(Dispatchers.IO) { fetchToFile(id, url, task.audioHeaders, task, File(joinDir(), "$id.sound")) } }
+                    if (task.stream != null) runStream(id) else try {
+                        runFile(id, sound)
+                    } catch (changed: FileChanged) {
+                        // The server now has a different file under this link: what was saved would mix two files.
+                        // Start once more from zero instead of finishing a broken file.
+                        val t = _tasks.value.first { it.id == id }
+                        DownloadOutput.delete(context, t.contentUri, t.filePath)
+                        update(id) { it.copy(parts = emptyList(), contentUri = null, filePath = null, error = null) }
+                        runFile(id, sound)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -334,6 +366,7 @@ class DownloadEngine @Inject constructor(
                 if (retryLater && device.state().online) scope.launch { delay(15_000); schedule() }
             } finally {
                 jobs.remove(id)
+                resolvedUrls.remove(id)
                 connections.remove(id)?.forEach { runCatching { it.disconnect() } }
                 firstConns.remove(id)?.disconnect()
                 meters.remove(id)
@@ -352,11 +385,21 @@ class DownloadEngine @Inject constructor(
 
     // region Plain files
 
-    private suspend fun runFile(id: String) {
+    private suspend fun runFile(id: String, sound: kotlinx.coroutines.Deferred<File>? = null) {
         var task = _tasks.value.first { it.id == id }
+        var fresh = false
         // 1. Learn the size and whether ranges work (only on the first run).
         if (task.parts.isEmpty() || task.contentUri == null && task.filePath == null) {
             val probe = probe(task)
+            // A file that cannot fit fails now, not after most of it has downloaded.
+            probe.size?.let { size ->
+                val free = DownloadOutput.freeBytes()
+                if (size > free) {
+                    firstConns.remove(id)?.disconnect()
+                    error("Not enough storage: needs ${size / (1024 * 1024)} MB, ${free / (1024 * 1024)} MB free")
+                }
+            }
+            fresh = true
             // The name the person confirmed wins; the server's name is used only when ours says nothing (a hash or id).
             val serverName = probe.disposition?.let(MediaSniffer::parseContentDisposition)?.let(MediaSniffer::sanitize)
             val name = if (serverName != null && MediaSniffer.isMeaninglessName(task.fileName) && !MediaSniffer.isMeaninglessName(serverName)) serverName else task.fileName
@@ -369,7 +412,7 @@ class DownloadEngine @Inject constructor(
         } else if (!DownloadOutput.exists(context, task.contentUri, task.filePath)) {
             // The person deleted the half-finished file: start over.
             update(id) { it.copy(parts = emptyList(), contentUri = null, filePath = null) }
-            return runFile(id)
+            return runFile(id, sound)
         } else if (!task.resumable) {
             // Not resumable: the only way is from the start.
             task = task.copy(parts = DownloadPlanner.initialParts(task.totalBytes, false, 1))
@@ -379,6 +422,8 @@ class DownloadEngine @Inject constructor(
 
         val output = DownloadOutput.open(context, task.contentUri, task.filePath)
         try {
+            // A big new file is reserved on storage in one go before its parts start writing far apart.
+            if (fresh && task.resumable && task.totalBytes >= PREALLOCATE_FROM_BYTES) output.preallocate(task.totalBytes)
             val parts = ConcurrentHashMap<Int, PartState>()
             task.parts.forEach { parts[it.index] = PartState(it) }
             val busy = ConcurrentHashMap.newKeySet<Int>()
@@ -387,9 +432,14 @@ class DownloadEngine @Inject constructor(
             val limiter = RateLimiter(settings.speedLimitKbps)
             val workers = if (task.resumable) task.maxParts.coerceIn(1, 32) else 1
             // Servers that limit connections answer 429/503; each such answer retires one connection.
-            val allowed = java.util.concurrent.atomic.AtomicInteger(workers)
+            val host = runCatching { java.net.URI(task.url).host }.getOrNull().orEmpty()
+            // A server that limited us before starts at what it accepted (plus one to check it still holds).
+            val allowed = java.util.concurrent.atomic.AtomicInteger(hostLimits[host]?.let { minOf(workers, it + 1) } ?: workers)
 
             fun snapshot(): List<DownloadPart> = parts.values.map { it.toPart() }.sortedBy { it.start }
+            val lastBytesAt = AtomicLong(System.currentTimeMillis())
+            /** The most connections the server has served at the same time for this file. */
+            val peakFlowing = java.util.concurrent.atomic.AtomicInteger(0)
 
             coroutineScope {
                 // Progress reporter
@@ -398,41 +448,74 @@ class DownloadEngine @Inject constructor(
                 val lastThrottle = AtomicLong(0)
                 val reporter = launch {
                     val speed = Ema()
+                    var lastDone = -1L
                     while (isActive) {
                         delay(500)
                         val now = System.currentTimeMillis()
                         if (allowed.get() < workers && now - lastThrottle.get() > 6_000) { allowed.incrementAndGet(); lastThrottle.set(now - 3_000) }
                         val done = parts.values.sumOf { it.downloaded.get() }
+                        if (done != lastDone) { lastDone = done; lastBytesAt.set(now) }
+                        val flowingNow = parts.values.count { it.flowing }
+                        peakFlowing.updateAndGet { maxOf(it, flowingNow) }
+                        if (task.resumable && peakFlowing.get() > 0) {
+                            // The server has served this file, so a connection that waits long for its first byte was
+                            // dropped by it: cut it, its whole part goes back to a connection that works.
+                            parts.values.filter { !it.flowing && it.waitingSince > 0 && now - it.waitingSince > STUCK_FIRST_BYTE_MS }
+                                .forEach { stuck -> stuck.waitingSince = 0; stuck.cancel?.let { c -> runCatching { c() } } }
+                        }
+                        // Every connection keeps failing and nothing arrives: the server is gone, stop instead of spinning.
+                        if (now - lastBytesAt.get() > NO_BYTES_FAIL_MS) throw IOException(parts.values.firstNotNullOfOrNull { it.lastError }?.takeUnless { it.equals("Canceled", ignoreCase = true) } ?: "The server stopped answering")
                         meter.add(System.currentTimeMillis(), done)
                         _speeds.update { it + (id to speed.sample(done)) }
                         update(id) { it.copy(parts = snapshot(), maxParts = allowed.get()) }
                         save()
                     }
                 }
-                val workerJobs = (0 until workers).map { worker ->
+                val workerJobs = (0 until workers).map {
                     launch {
                         while (isActive) {
-                            if (worker >= allowed.get()) {
-                                // Parked until the server accepts more connections, or the file is done.
-                                if (parts.values.all { it.isDone() }) break
-                                delay(1_000); continue
-                            }
-                            val part: PartState = synchronized(partsLock) {
+                            // Any idle worker may take work while fewer connections are open than the server allows.
+                            var parked = false
+                            val part: PartState? = synchronized(partsLock) {
+                                if (busy.size >= allowed.get()) { parked = true; return@synchronized null }
                                 parts.values.filter { !it.isDone() && it.index !in busy }.minByOrNull { it.start }?.also { busy += it.index }
-                                    ?: if (task.resumable && settings.smartSplit && busy.size < allowed.get()) {
-                                        DownloadPlanner.split(snapshot())?.let { (updated, newPart) ->
+                                    ?: if (task.resumable && settings.smartSplit) {
+                                        // Only a part that would still run long at its own speed is cut (an almost-done one is left alone).
+                                        DownloadPlanner.split(snapshot()) { p -> parts[p.index]?.let { it.flowing && DownloadPlanner.shouldSplit(p.remaining, it.speed()) } ?: false }?.let { (updated, newPart) ->
                                             updated.forEach { p -> parts[p.index]?.end?.set(p.end) }
                                             PartState(newPart).also { ps -> parts[ps.index] = ps; busy += ps.index }
                                         }
                                     } else null
-                            } ?: break
+                            }
+                            if (part == null) {
+                                // Nothing to take right now (the rest is being fetched): stay ready instead of quitting,
+                                // so a part another connection gives back, or a new cut, finds this one.
+                                if (parts.values.all { it.isDone() }) break
+                                delay(if (parked) 1_000 else 300); continue
+                            }
                             try {
-                                fetchPart(id, task, part, output, limiter)
+                                fetchPart(id, task, part, output, limiter) {
+                                    // Hand a part back (instead of failing the file) once the server has served it: the
+                                    // no-bytes limit above still stops a server that is gone.
+                                    peakFlowing.get() > 0
+                                }
                             } catch (t: Throttled) {
                                 // Give the part back for another connection and step down (to half at once on a burst).
                                 val now = System.currentTimeMillis()
-                                if (now - lastThrottle.get() > 1_000) allowed.updateAndGet { maxOf(1, it * 3 / 4) } else allowed.updateAndGet { maxOf(1, it - 1) }
+                                if (t.code == 0) {
+                                    // Refused or dropped: keep as many as are really flowing, plus one that keeps trying.
+                                    // Never below what the server has already served at once.
+                                    val flowing = parts.values.count { it.flowing }
+                                    allowed.updateAndGet { maxOf(1, minOf(it, maxOf(flowing + 1, peakFlowing.get()))) }
+                                } else {
+                                    if (now - lastThrottle.get() > 1_000) allowed.updateAndGet { maxOf(1, it * 3 / 4) } else allowed.updateAndGet { maxOf(1, it - 1) }
+                                    // The connections the server is serving right now are clearly allowed: never go below them.
+                                    val flowing = parts.values.count { it.flowing }
+                                    allowed.updateAndGet { maxOf(it, flowing) }
+                                }
                                 lastThrottle.set(now)
+                                // Learn the limit only while the server keeps serving others (an outage is not a limit).
+                                if (host.isNotEmpty() && parts.values.any { it.flowing }) hostLimits[host] = allowed.get()
                                 delay(1_500)
                             } finally {
                                 busy -= part.index
@@ -442,6 +525,10 @@ class DownloadEngine @Inject constructor(
                 }
                 workerJobs.forEach { it.join() }
                 reporter.cancel()
+                // What this file showed about the server is what the next one starts with.
+                if (host.isNotEmpty() && hostLimits.containsKey(host)) {
+                    if (peakFlowing.get() >= workers) hostLimits.remove(host) else hostLimits[host] = maxOf(1, peakFlowing.get())
+                }
             }
             val finalParts = snapshot()
             update(id) { it.copy(parts = finalParts) }
@@ -452,6 +539,7 @@ class DownloadEngine @Inject constructor(
         } finally {
             output.close()
         }
+        if (sound != null) joinSound(id, sound.await()) else ensureContainer(id)
         val done = _tasks.value.first { it.id == id }
         DownloadOutput.publish(context, done.contentUri)
         update(id) {
@@ -461,7 +549,7 @@ class DownloadEngine @Inject constructor(
         autoVerify(id)
     }
 
-    private suspend fun autoVerify(id: String) {
+    internal suspend fun autoVerify(id: String) {
         val expected = _tasks.value.firstOrNull { it.id == id }?.expectedChecksum ?: return
         runCatching { verify(id, expected) }
     }
@@ -474,27 +562,62 @@ class DownloadEngine @Inject constructor(
         fun position() = start + downloaded.get()
         fun isDone() = end.get() >= 0 && position() > end.get()
         fun toPart() = DownloadPart(index, start, end.get(), downloaded.get())
+
+        /** When the current connection of this part started, and how much it had then: its own speed. */
+        @Volatile private var since = 0L
+        @Volatile private var sinceBytes = 0L
+        /** True while a connection is reading this part's bytes. */
+        @Volatile var flowing = false
+        /** The connection fetching this part, and since when it waits for its first byte (0 = not waiting). */
+        @Volatile var cancel: (() -> Unit)? = null
+        @Volatile var waitingSince = 0L
+        /** Why this part's last connection failed, for the message when the whole file has to stop. */
+        @Volatile var lastError: String? = null
+        fun connected() { since = System.currentTimeMillis(); sinceBytes = downloaded.get(); flowing = true; waitingSince = 0 }
+        fun speed(): Long {
+            val elapsed = System.currentTimeMillis() - since
+            return if (since == 0L || elapsed < 1_000) 0 else (downloaded.get() - sinceBytes) * 1000 / elapsed
+        }
     }
 
-    private suspend fun fetchPart(id: String, task: DownloadTask, part: PartState, output: DownloadOutput, limiter: RateLimiter) {
+    private suspend fun fetchPart(
+        id: String,
+        task: DownloadTask,
+        part: PartState,
+        output: DownloadOutput,
+        limiter: RateLimiter,
+        canHandBack: () -> Boolean = { false },
+    ) {
         var attempt = 0
         while (true) {
             coroutineContext.ensureActive()
             if (part.isDone()) return
+            val from = part.position()
             try {
-                val from = part.position()
                 val to = part.end.get()
                 // Part 0 continues on the probe's open response (no second handshake); others open their own range.
                 val reused = if (part.index == 0 && from == 0L) firstConns.remove(id) else null
-                val conn = reused ?: open(id, task.url, task, if (task.resumable) "bytes=$from-${if (to >= 0) to else ""}" else null)
+                part.waitingSince = System.currentTimeMillis()
+                val target = resolvedUrls[id] ?: task.url
+                val conn = reused ?: open(id, target, task, if (task.resumable) "bytes=$from-${if (to >= 0) to else ""}" else null, onCall = { part.cancel = it })
                 try {
                     val code = conn.responseCode
                     if (code == 429 || code == 503) throw Throttled(code)
+                    if (target != task.url && code in setOf(401, 403, 404, 410)) {
+                        // The address the link redirected to has expired: go through the original link again.
+                        resolvedUrls.remove(id, target)
+                        throw RetryNow()
+                    }
+                    if (code == 206 && reused == null) checkRange(conn.getHeaderField("Content-Range"), from, task.totalBytes)
                     if (task.resumable && code == 200 && from > 0) error("The server stopped supporting resume")
                     if (code !in 200..299) throw IOException("HTTP $code")
                     if (!task.resumable && from > 0) part.downloaded.set(0)
+                    part.connected()
                     conn.inputStream.use { input -> copyRange(input, part, output, limiter) }
                 } finally {
+                    part.flowing = false
+                    part.cancel = null
+                    part.waitingSince = 0
                     conn.disconnect()
                     connections[id]?.remove(conn)
                 }
@@ -504,7 +627,19 @@ class DownloadEngine @Inject constructor(
                 throw e
             } catch (e: Throttled) {
                 throw e
+            } catch (e: FileChanged) {
+                throw e
+            } catch (e: RetryNow) {
+                continue
             } catch (e: Throwable) {
+                // A full disk does not get better by trying again: stop the file with a clear reason.
+                if (e.message?.contains("ENOSPC") == true || e.message?.contains("No space left", ignoreCase = true) == true) {
+                    throw IOException("Storage is full: free some space and resume")
+                }
+                part.lastError = e.message
+                // This connection got nothing (the server dropped or refused it) while others are flowing: the server
+                // allows fewer connections than we opened. Give the part back to a working connection and use one less.
+                if (part.position() == from && task.resumable && canHandBack()) throw Throttled(0)
                 if (++attempt > settings.retryLimit) throw e
                 update(id) { it.copy(retries = it.retries + 1, error = e.message) }
                 delay(DownloadPlanner.backoffMs(attempt - 1))
@@ -512,11 +647,218 @@ class DownloadEngine @Inject constructor(
         }
     }
 
+    /**
+     * Checks that a ranged answer starts where this part asked and belongs to the same file. A proxy that sends
+     * another range, or a file replaced on the server between sessions, would otherwise be written in silently.
+     */
+    private fun checkRange(contentRange: String?, from: Long, total: Long) {
+        val m = contentRange?.let { Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)").find(it) } ?: return
+        val start = m.groupValues[1].toLong()
+        val size = m.groupValues[3].toLongOrNull()
+        if (total > 0 && size != null && size != total) throw FileChanged()
+        if (start != from) throw IOException("The server sent the wrong part of the file")
+    }
+
+    /** The file behind the link is not the one this download started with. */
+    private class FileChanged : IOException("The file changed on the server")
+
+    /** Try the part again at once (not a failure). */
+    private class RetryNow : IOException("retry")
+
+    /** "clip.m3u8", "clip.m3u8.ts" and "clip.mpd" all save as "clip": the playlist's extension is not the file's. */
+    private fun streamStem(name: String): String {
+        var stem = name
+        while (stem.substringAfterLast('.', "").lowercase() in setOf("m3u8", "m3u", "mpd", "ts", "mp4")) stem = stem.substringBeforeLast('.')
+        return stem.ifBlank { name.substringBeforeLast('.') }
+    }
+
+    private fun joinDir() = File(context.cacheDir, "join").apply { mkdirs() }
+
+    /**
+     * Downloads [url] into [file] with several connections when the server allows ranges (the sound track of a
+     * video, usually a few MB). Any earlier partial copy is thrown away: sound files are small.
+     */
+    private suspend fun fetchToFile(id: String, url: String, headers: Map<String, String>, task: DownloadTask, file: File): File = coroutineScope {
+        file.delete()
+        val first = open(id, url, task, "bytes=0-", headers = headers)
+        val code = first.responseCode
+        if (code !in 200..299) { first.disconnect(); throw IOException("Sound track: HTTP $code") }
+        val total = first.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: first.contentLengthLong
+        java.io.RandomAccessFile(file, "rw").use { raf ->
+            if (code != 206 || total < 4L * 1024 * 1024) {
+                first.inputStream.use { input -> java.io.FileOutputStream(raf.fd).let { out -> input.copyTo(out, 256 * 1024) } }
+                first.disconnect()
+                return@use
+            }
+            raf.setLength(total)
+            val pieces = 8
+            val step = (total + pieces - 1) / pieces
+            val lock = Any()
+            suspend fun piece(n: Int, conn: Http.Conn?) {
+                val from = n * step
+                val to = minOf(total, from + step) - 1
+                var pos = from
+                var attempt = 0
+                while (pos <= to) {
+                    val c = if (pos == from && conn != null) conn else open(id, url, task, "bytes=$pos-$to", headers = headers)
+                    try {
+                        if (c !== conn && c.responseCode != 206) throw IOException("Sound track: HTTP ${c.responseCode}")
+                        val buf = ByteArray(64 * 1024)
+                        c.inputStream.use { input ->
+                            while (pos <= to) {
+                                val want = minOf(buf.size.toLong(), to - pos + 1).toInt()
+                                val n2 = input.read(buf, 0, want)
+                                if (n2 < 0) break
+                                synchronized(lock) { raf.seek(pos); raf.write(buf, 0, n2) }
+                                pos += n2
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (++attempt > settings.retryLimit) throw e
+                        delay(DownloadPlanner.backoffMs(attempt - 1))
+                    } finally {
+                        c.disconnect()
+                    }
+                }
+            }
+            (0 until pieces).map { n -> async(Dispatchers.IO) { piece(n, if (n == 0) first else null) } }.forEach { it.await() }
+        }
+        file
+    }
+
+    /** Joins the downloaded picture with its sound file into the same download, then removes the sound file. */
+    private suspend fun joinSound(id: String, sound: File) {
+        update(id) { it.copy(status = DownloadStatus.Merging, note = "Joining video and sound…") }
+        val t = _tasks.value.first { it.id == id }
+        val out = File(joinDir(), "$id.joined")
+        val picture = com.kaivoflow.feature.browser.media.MediaMux.Source(path = t.filePath, uri = t.contentUri?.let(android.net.Uri::parse))
+        try {
+            val result = com.kaivoflow.feature.browser.media.MediaJoin.join(
+                context, picture, com.kaivoflow.feature.browser.media.MediaMux.Source(sound.path), out,
+                mp4Only = t.fileName.endsWith(".mp4", ignoreCase = true),
+            )
+            replaceWith(id, out, result.ext, "Video + sound joined" + if (result.way == com.kaivoflow.feature.browser.media.MediaJoin.Way.Converted) " (converted to H.264)" else "")
+        } finally {
+            out.delete(); sound.delete()
+        }
+    }
+
+    /** Puts [out] in place of the download's bytes, fixing the name's extension to [ext]. */
+    private suspend fun replaceWith(id: String, out: File, ext: String, note: String) {
+        val t = _tasks.value.first { it.id == id }
+        kotlinx.coroutines.withContext(Dispatchers.IO) { com.kaivoflow.feature.browser.media.MediaMux.copyOver(context, out, t.contentUri, t.filePath) }
+        val size = out.length()
+        update(id) { it.copy(totalBytes = size, parts = listOf(DownloadPart(0, 0, size - 1, size)), note = note, mime = mimeFor(ext) ?: it.mime) }
+        if (!t.fileName.endsWith(".$ext", ignoreCase = true)) {
+            val renamed = t.fileName.substringBeforeLast('.') + ".$ext"
+            DownloadFiles.rename(context, t.contentUri, t.filePath, renamed)?.let { (name, path) -> update(id) { it.copy(fileName = name, filePath = path ?: it.filePath) } }
+        }
+    }
+
+    private fun mimeFor(ext: String) = when (ext.lowercase()) {
+        "mp4", "m4v" -> "video/mp4"; "webm" -> "video/webm"; "mkv" -> "video/x-matroska"; "m4a" -> "audio/mp4"; else -> null
+    }
+
+    /**
+     * A name ending in .mp4 must hold an MP4. When the server sent something else (MKV, WebM, TS, FLV, AVI) and
+     * the person asked for MP4, the file is really converted: tracks copied when they fit, re-encoded when not.
+     * Other wishes (.mkv from an MP4) need FFmpeg; without it the name is put back to what the file is.
+     */
+    private suspend fun ensureContainer(id: String) {
+        val t = _tasks.value.first { it.id == id }
+        if (t.kind != MediaKind.Video && t.kind != MediaKind.Audio) return
+        val wanted = t.fileName.substringAfterLast('.', "").lowercase()
+        val source = com.kaivoflow.feature.browser.media.MediaMux.Source(path = t.filePath, uri = t.contentUri?.let(android.net.Uri::parse))
+        val real = kotlinx.coroutines.withContext(Dispatchers.IO) { com.kaivoflow.feature.browser.media.MediaJoin.sniff(context, source) } ?: return
+        val same = real == wanted || (real == "mp4" && wanted in setOf("m4v", "mov", "m4a", "3gp")) || (real == "mkv" && wanted == "mka") || (real == "webm" && wanted in setOf("weba", "mkv"))
+        if (same || wanted.isEmpty()) return
+        val out = File(joinDir(), "$id.container")
+        try {
+            when {
+                wanted in setOf("mp4", "m4v") -> {
+                    update(id) { it.copy(status = DownloadStatus.Merging, note = "${real.uppercase()} → MP4…") }
+                    val r = com.kaivoflow.feature.browser.media.MediaJoin.join(context, source, null, out, mp4Only = true)
+                    replaceWith(id, out, wanted, "${real.uppercase()} → MP4 " + r.way.label)
+                }
+                wanted in setOf("mkv", "webm") && com.kaivoflow.feature.browser.media.Ffmpeg.available(context) -> {
+                    update(id) { it.copy(status = DownloadStatus.Merging, note = "${real.uppercase()} → ${wanted.uppercase()}…") }
+                    val input = t.filePath?.takeIf { File(it).canRead() } ?: run {
+                        val f = File(joinDir(), "$id.in"); context.contentResolver.openInputStream(android.net.Uri.parse(t.contentUri))!!.use { i -> f.outputStream().use { i.copyTo(it, 1 shl 20) } }; f.path
+                    }
+                    val target = File(joinDir(), "$id.out.$wanted")
+                    try { com.kaivoflow.feature.browser.media.Ffmpeg.join(context, input, null, target); replaceWith(id, target, wanted, "${real.uppercase()} → ${wanted.uppercase()} copied with FFmpeg") }
+                    finally { target.delete(); File(joinDir(), "$id.in").delete() }
+                }
+                else -> keepReal(id, real, wanted)
+            }
+        } catch (e: Exception) {
+            // Never lose the download: keep it as it came, under its true extension.
+            keepReal(id, real, wanted, "Could not convert to ${wanted.uppercase()}: ${e.message}")
+        } finally {
+            out.delete()
+        }
+    }
+
+    private fun keepReal(id: String, real: String, wanted: String, why: String? = null) {
+        val t = _tasks.value.first { it.id == id }
+        // "x.mp4.mkv" (a name an older build left) becomes "x.mp4", never "x.mp4.mp4".
+        val renamed = t.fileName.substringBeforeLast('.').let { if (it.endsWith(".$real", true)) it.dropLast(real.length + 1) else it } + ".$real"
+        DownloadFiles.rename(context, t.contentUri, t.filePath, renamed)?.let { (name, path) -> update(id) { it.copy(fileName = name, filePath = path ?: it.filePath) } }
+        update(id) {
+            it.copy(
+                mime = mimeFor(real) ?: it.mime,
+                note = why ?: ("The file is really ${real.uppercase()} inside, so it is named .$real" +
+                    if (wanted in setOf("mkv", "webm")) " (the FFmpeg plugin can make a real ${wanted.uppercase()})" else ""),
+            )
+        }
+    }
+
+    /**
+     * Adds a file made on the phone (a Hawk recording or a conversion) to the downloads list as finished, so it
+     * shows, opens and shares like any download. The file is copied into Download/<folder>.
+     */
+    suspend fun addFinished(file: File, fileName: String, kind: MediaKind, mime: String, pageUrl: String?, sourceUrl: String): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val s = settings
+        val folder = folderFor(s, kind)
+        val (uri, path, actualName) = DownloadOutput.create(context, folder, MediaSniffer.sanitize(fileName), mime)
+        com.kaivoflow.feature.browser.media.MediaMux.copyOver(context, file, uri, path)
+        DownloadOutput.publish(context, uri)
+        val size = file.length()
+        val now = System.currentTimeMillis()
+        val task = DownloadTask(
+            id = UUID.randomUUID().toString(), url = sourceUrl, fileName = actualName, kind = kind, folder = folder, mime = mime,
+            totalBytes = size, parts = listOf(DownloadPart(0, 0, size - 1, size)), status = DownloadStatus.Completed,
+            createdAt = now, finishedAt = now, contentUri = uri, filePath = path, pageUrl = pageUrl,
+        )
+        _tasks.update { listOf(task) + it }
+        save(force = true)
+        DownloadNotifications.completed(context, task)
+        task.id
+    }
+
+    /** Re-encodes a finished download with Media3 (codec, size or sound only) into a new download. */
+    suspend fun convert(id: String, preset: com.kaivoflow.feature.browser.media.ConvertPreset, onProgress: (Int) -> Unit): String {
+        val t = _tasks.value.first { it.id == id }
+        val input = t.contentUri?.let(android.net.Uri::parse) ?: android.net.Uri.fromFile(File(t.filePath ?: error("The file is gone")))
+        val out = File(joinDir(), "convert-$id.${preset.ext}")
+        try {
+            com.kaivoflow.feature.browser.media.MediaConvert.convert(context, input, preset, out, onProgress)
+            val stem = t.fileName.substringBeforeLast('.')
+            val suffix = when (preset) { com.kaivoflow.feature.browser.media.ConvertPreset.Smaller720 -> " (720p)"; com.kaivoflow.feature.browser.media.ConvertPreset.Smaller480 -> " (480p)"; else -> "" }
+            val audio = preset == com.kaivoflow.feature.browser.media.ConvertPreset.AudioOnly
+            return addFinished(out, "$stem$suffix.${preset.ext}", if (audio) MediaKind.Audio else MediaKind.Video, if (audio) "audio/mp4" else "video/mp4", t.pageUrl, t.url)
+        } finally {
+            out.delete()
+        }
+    }
+
     /** The server refused another connection (429/503). Not an error: the engine uses fewer connections. */
-    private class Throttled(code: Int) : IOException("Server limited connections (HTTP $code)")
+    private class Throttled(val code: Int) : IOException(if (code > 0) "Server limited connections (HTTP $code)" else "Server refused another connection")
 
     /** Smoothed bytes per second from successive progress totals. */
-    private class Ema {
+    internal class Ema {
         private var lastBytes = -1L
         private var lastTime = 0L
         private var value = 0.0
@@ -558,11 +900,12 @@ class DownloadEngine @Inject constructor(
         val size = range?.substringAfterLast('/')?.toLongOrNull() ?: conn.contentLengthLong.takeIf { it > 0 }
         // Keep the body open: the first part reads from it straight away.
         firstConns.put(task.id, conn)?.disconnect()
+        conn.finalUrl.takeIf { it != task.url && it.startsWith("http") }?.let { resolvedUrls[task.id] = it }
         return Probe(size, resumable && size != null, conn.contentType?.substringBefore(';'), conn.getHeaderField("Content-Disposition"))
     }
 
-    private fun open(id: String, url: String, task: DownloadTask, range: String?): Http.Conn {
-        val conn = Http.get(url, task.userAgent, task.referer, task.cookies, range)
+    internal fun open(id: String, url: String, task: DownloadTask, range: String?, onCall: ((() -> Unit) -> Unit)? = null, headers: Map<String, String> = task.headers): Http.Conn {
+        val conn = Http.get(url, task.userAgent, task.referer, task.cookies, range, onCall = onCall, headers = headers)
         connections.getOrPut(id) { CopyOnWriteArraySet() } += conn
         return conn
     }
@@ -570,143 +913,9 @@ class DownloadEngine @Inject constructor(
     // endregion
 
     // region HLS streams
-
-    private suspend fun runStream(id: String) {
-        var task = _tasks.value.first { it.id == id }
-        val s = settings
-        val tempDir = File(context.cacheDir, "hls/$id").apply { mkdirs() }
-
-        // 1. Playlist → segments
-        var playlistUrl = task.stream!!.playlistUrl
-        var parsed = HlsParser.parse(fetchText(id, playlistUrl, task), playlistUrl)
-        var variantLabel = task.stream!!.variantLabel
-        if (parsed is HlsParser.Master) {
-            val variant = (if (s.hlsVariant == HlsQuality.Smallest) parsed.variants.lastOrNull() else parsed.variants.firstOrNull()) ?: error("The stream has no playable variant")
-            playlistUrl = variant.url
-            variantLabel = variant.label
-            parsed = HlsParser.parse(fetchText(id, playlistUrl, task), playlistUrl)
-        }
-        val media = parsed as? HlsParser.Media ?: error("Not a media playlist")
-        if (media.segments.isEmpty()) error("The playlist is empty")
-        val ext = HlsParser.outputExtension(media)
-        val name = task.fileName.substringBeforeLast('.') + "." + ext
-        task = task.copy(fileName = name, stream = StreamInfo(task.stream!!.playlistUrl, media.segments.size, countDone(tempDir, media.segments.size), variantLabel))
-        update(id) { task.copy(status = DownloadStatus.Downloading) }
-
-        // 2. Segments in parallel (already finished ones are kept from an earlier run)
-        val keys = ConcurrentHashMap<String, ByteArray>()
-        val next = AtomicLong(0)
-        val doneBytes = AtomicLong(tempDir.listFiles()?.sumOf { it.length() } ?: 0)
-        val meter = SpeedMeter().also { meters[id] = it }
-        val limiter = RateLimiter(s.speedLimitKbps)
-        coroutineScope {
-            val reporter = launch {
-                val speed = Ema()
-                while (isActive) {
-                    delay(500)
-                    meter.add(System.currentTimeMillis(), doneBytes.get())
-                    _speeds.update { it + (id to speed.sample(doneBytes.get())) }
-                    val doneCount = countDone(tempDir, media.segments.size)
-                    update(id) { t -> t.copy(stream = t.stream?.copy(segmentsDone = doneCount), totalBytes = -1, parts = listOf(DownloadPart(0, 0, -1, doneBytes.get()))) }
-                    save()
-                }
-            }
-            val workers = (0 until s.partsPerDownload.coerceIn(1, 16)).map {
-                launch {
-                    while (isActive) {
-                        val i = next.getAndIncrement().toInt()
-                        if (i >= media.segments.size) break
-                        val file = File(tempDir, "%06d.seg".format(i))
-                        if (file.exists() && file.length() > 0) continue
-                        val segment = media.segments[i]
-                        var attempt = 0
-                        while (true) {
-                            try {
-                                val bytes = fetchBytes(id, segment.url, task, segment.byteRange)
-                                val plain = segment.key?.takeIf { it.method == "AES-128" && it.uri != null }?.let { key ->
-                                    val k = keys.getOrPut(key.uri!!) { fetchBytes(id, key.uri!!, task, null) }
-                                    decrypt(bytes, k, HlsParser.ivFor(segment))
-                                } ?: bytes
-                                val tmp = File(tempDir, "%06d.part".format(i))
-                                tmp.writeBytes(plain)
-                                tmp.renameTo(file)
-                                doneBytes.addAndGet(plain.size.toLong())
-                                limiter.consume(plain.size)
-                                break
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Throwable) {
-                                if (++attempt > s.retryLimit) throw e
-                                delay(DownloadPlanner.backoffMs(attempt - 1))
-                            }
-                        }
-                    }
-                }
-            }
-            workers.forEach { it.join() }
-            reporter.cancel()
-        }
-        if (countDone(tempDir, media.segments.size) < media.segments.size) error("Some parts of the stream are missing")
-
-        // 3. Join: init section (fMP4) first, then segments in order
-        update(id) { it.copy(status = DownloadStatus.Merging) }
-        val (uri, path, actualName) = DownloadOutput.create(context, task.folder, name, if (ext == "mp4") "video/mp4" else "video/mp2t")
-        update(id) { it.copy(contentUri = uri, filePath = path, fileName = actualName) }
-        val output = DownloadOutput.open(context, uri, path)
-        var position = 0L
-        try {
-            media.initUrl?.let { init ->
-                val bytes = fetchBytes(id, init, task, null)
-                output.write(position, bytes, bytes.size); position += bytes.size
-            }
-            val buffer = ByteArray(256 * 1024)
-            for (i in media.segments.indices) {
-                coroutineContext.ensureActive()
-                File(tempDir, "%06d.seg".format(i)).inputStream().use { input ->
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        output.write(position, buffer, n); position += n
-                    }
-                }
-            }
-        } finally {
-            output.close()
-        }
-        DownloadOutput.publish(context, uri)
-        tempDir.deleteRecursively()
-        update(id) {
-            it.copy(status = DownloadStatus.Completed, finishedAt = System.currentTimeMillis(), totalBytes = position, parts = listOf(DownloadPart(0, 0, position - 1, position)), stream = it.stream?.copy(segmentsDone = media.segments.size))
-        }
-        DownloadNotifications.completed(context, _tasks.value.first { it.id == id })
-        autoVerify(id)
-    }
-
-    private fun countDone(dir: File, total: Int): Int = (0 until total).count { File(dir, "%06d.seg".format(it)).let { f -> f.exists() && f.length() > 0 } }
-
-    private fun fetchText(id: String, url: String, task: DownloadTask): String = String(fetchBytes(id, url, task, null))
-
-    private fun fetchBytes(id: String, url: String, task: DownloadTask, range: LongRange?): ByteArray {
-        val conn = open(id, url, task, range?.let { "bytes=${it.first}-${it.last}" })
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP $code")
-            return conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
-            connections[id]?.remove(conn)
-        }
-    }
-
-    private fun decrypt(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        return cipher.doFinal(data)
-    }
-
     // endregion
 
-    private fun update(id: String, change: (DownloadTask) -> DownloadTask) {
+    internal fun update(id: String, change: (DownloadTask) -> DownloadTask) {
         _tasks.update { list -> list.map { if (it.id == id) change(it) else it } }
     }
 
@@ -717,24 +926,40 @@ class DownloadEngine @Inject constructor(
         }
     }
 
-    private fun save(force: Boolean = false) {
+    /**
+     * Writes the list on its own thread: with a long history the file is megabytes, and encoding it on the caller
+     * (the screen, or a running download) cost a visible pause each time. Saves that pile up while one is being
+     * written become one write of the latest list.
+     */
+    internal fun save(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastSave < 1_500) return
         lastSave = now
-        runCatching {
-            storeFile.parentFile?.mkdirs()
-            val tmp = File(storeFile.parentFile, storeFile.name + ".tmp")
-            tmp.writeText(BrowserJson.encodeToString(serializer, _tasks.value))
-            if (!tmp.renameTo(storeFile)) { storeFile.delete(); tmp.renameTo(storeFile) }
+        if (savePending.getAndSet(true)) return
+        saveThread.execute {
+            savePending.set(false)
+            runCatching {
+                storeFile.parentFile?.mkdirs()
+                val tmp = File(storeFile.parentFile, storeFile.name + ".tmp")
+                tmp.writeText(BrowserJson.encodeToString(serializer, _tasks.value.map(::slim)))
+                if (!tmp.renameTo(storeFile)) { storeFile.delete(); tmp.renameTo(storeFile) }
+            }
         }
     }
 
+
     private fun load(): List<DownloadTask> = runCatching {
-        if (storeFile.exists()) BrowserJson.decodeFromString(serializer, storeFile.readText()) else emptyList()
+        if (storeFile.exists()) BrowserJson.decodeFromString(serializer, storeFile.readText()).map(::slim) else emptyList()
     }.getOrDefault(emptyList())
 
+    /**
+     * A finished download no longer needs its connection map (only a running one resumes from it). With a long
+     * list it was most of the file, rewritten every second and a half while anything downloads.
+     */
+    private fun slim(t: DownloadTask): DownloadTask = if (t.status == DownloadStatus.Completed && t.parts.isNotEmpty()) t.copy(parts = emptyList()) else t
+
     /** Keeps one download under a bytes-per-second ceiling. 0 = unlimited. */
-    private class RateLimiter(kbps: Int) {
+    internal class RateLimiter(kbps: Int) {
         private val limit = kbps.toLong() * 1024
         private var windowStart = System.currentTimeMillis()
         private var windowBytes = 0L
@@ -753,3 +978,12 @@ class DownloadEngine @Inject constructor(
         }
     }
 }
+
+/** New files at least this big are reserved on storage in one call before downloading. */
+private const val PREALLOCATE_FROM_BYTES = 10L * 1024 * 1024
+
+/** A file that receives no byte from any connection for this long has lost its server. */
+private const val NO_BYTES_FAIL_MS = 45_000L
+
+/** A part connection that brings no byte for this long while other connections of the file flow is cut. */
+private const val STUCK_FIRST_BYTE_MS = 6_000L

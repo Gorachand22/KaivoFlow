@@ -1,5 +1,8 @@
 package com.kaivoflow.feature.browser.ui
 
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,7 +23,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -57,11 +59,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +101,9 @@ internal class DownloadActions(
     val verify: (String, String) -> Unit = { _, _ -> },
     val copyHash: (String) -> Unit = {},
     val extract: (String) -> Unit = {},
+    val openTorrents: (() -> Unit)? = null,
+    /** Re-encode a finished video with Media3 into a new file. */
+    val convert: (String, com.kaivoflow.feature.browser.media.ConvertPreset) -> Unit = { _, _ -> },
 )
 
 private enum class DownloadFilter(val label: String) { All("All"), Active("Downloading"), Done("Finished"), Failed("Failed") }
@@ -112,6 +115,7 @@ private sealed interface DownloadDialog {
     data class Rename(val task: DownloadTask) : DownloadDialog
     data class Verify(val task: DownloadTask) : DownloadDialog
     data class Schedule(val task: DownloadTask) : DownloadDialog
+    data class Convert(val task: DownloadTask) : DownloadDialog
 }
 
 @Composable
@@ -149,6 +153,7 @@ internal fun DownloadsSheetContent(tasks: List<DownloadTask>, speeds: Map<String
             if (active > 0) BrowserIconButton(Icons.Rounded.Pause, "Pause all", actions.pauseAll)
             else if (tasks.any { it.status == DownloadStatus.Paused || it.status == DownloadStatus.Failed }) BrowserIconButton(Icons.Rounded.PlayArrow, "Resume all", actions.resumeAll)
             BrowserIconButton(Icons.Rounded.DeleteSweep, "Clear finished", actions.clearFinished, enabled = tasks.any { it.status == DownloadStatus.Completed })
+            actions.openTorrents?.let { BrowserIconButton(Icons.Rounded.Hub, "Torrents", it) }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DownloadFilter.entries.forEach { f ->
@@ -244,6 +249,7 @@ private fun DownloadRow(task: DownloadTask, speed: Long, actions: DownloadAction
                         MenuItem("Verify checksum", Icons.Rounded.VerifiedUser) { menu = false; onDialog(DownloadDialog.Verify(task)) }
                         MenuItem("Copy SHA-256", Icons.Rounded.Tag) { menu = false; actions.copyHash(task.id) }
                         if (task.fileName.endsWith(".zip", true)) MenuItem("Extract here", Icons.Rounded.FolderZip) { menu = false; actions.extract(task.id) }
+                        if (task.kind == com.kaivoflow.core.browser.MediaKind.Video || task.mime?.startsWith("video/") == true) MenuItem("Convert…", Icons.Rounded.Refresh) { menu = false; onDialog(DownloadDialog.Convert(task)) }
                     } else {
                         MenuItem(if (task.scheduledAt > System.currentTimeMillis()) "Change schedule" else "Schedule", Icons.Rounded.Schedule) { menu = false; onDialog(DownloadDialog.Schedule(task)) }
                         MenuItem(if (task.wifiOnly) "Allow mobile data" else "Wi-Fi only", Icons.Rounded.Wifi) { menu = false; actions.setWifiOnly(task.id, !task.wifiOnly) }
@@ -277,14 +283,14 @@ private fun DownloadRow(task: DownloadTask, speed: Long, actions: DownloadAction
 private fun subtitle(task: DownloadTask, speed: Long): String {
     val size = if (task.totalBytes > 0) "${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}" else formatBytes(task.downloadedBytes)
     return when (task.status) {
-        DownloadStatus.Completed -> listOfNotNull("${formatBytes(task.totalBytes)} · ${task.folder} · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(task.finishedAt)), task.checksumResult).joinToString(" · ")
+        DownloadStatus.Completed -> listOfNotNull("${formatBytes(task.totalBytes)} · ${task.folder} · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(task.finishedAt)), task.note?.takeIf { it.isNotBlank() }, task.checksumResult).joinToString(" · ")
         DownloadStatus.Waiting -> "${task.error ?: "Waiting"} · $size" + if (task.wifiOnly) " · Wi-Fi only" else ""
         DownloadStatus.Scheduled -> "Starts " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(task.scheduledAt)) + if (task.wifiOnly) " · Wi-Fi only" else ""
         DownloadStatus.Failed -> "Failed: ${task.error ?: "unknown error"}"
         DownloadStatus.Paused -> "Paused · $size"
         DownloadStatus.Queued -> "Waiting in queue · $size"
         DownloadStatus.Connecting -> "Connecting…"
-        DownloadStatus.Merging -> "Joining ${task.stream?.segmentCount ?: task.parts.size} pieces…"
+        DownloadStatus.Merging -> task.note ?: "Joining ${task.stream?.segmentCount ?: task.parts.size} pieces…"
         DownloadStatus.Downloading -> {
             val eta = if (task.totalBytes > 0) SpeedMeter.formatEta(SpeedMeter.etaSeconds(task.totalBytes - task.downloadedBytes, speed)) else null
             listOfNotNull(task.progress?.let { "${(it * 100).toInt()}%" }, size, eta?.let { "$it left" }, task.stream?.variantLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
@@ -327,8 +333,6 @@ private fun SegmentedProgress(task: DownloadTask, accent: Color) {
     }
 }
 
-@Suppress("unused")
-private fun unusedFill() = Modifier.fillMaxSize()
 
 @Composable
 private fun DownloadToolDialog(dialog: DownloadDialog, actions: DownloadActions, onClose: () -> Unit) {
@@ -336,6 +340,24 @@ private fun DownloadToolDialog(dialog: DownloadDialog, actions: DownloadActions,
     val context = androidx.compose.ui.platform.LocalContext.current
     when (dialog) {
         is DownloadDialog.Rename -> TextAskDialog("Rename file", dialog.task.fileName, "New name", "Rename", onClose) { actions.rename(dialog.task.id, it); onClose() }
+        is DownloadDialog.Convert -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = onClose,
+            containerColor = KaivoTheme.colors.surfaceElevated,
+            title = { Text("Convert ${dialog.task.fileName}", color = KaivoTheme.colors.inkPrimary, maxLines = 2) },
+            text = {
+                Column {
+                    Text("A new file is made next to it; the original stays.", color = KaivoTheme.colors.inkMuted, style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(8.dp))
+                    com.kaivoflow.feature.browser.media.ConvertPreset.entries.forEach { p ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { actions.convert(dialog.task.id, p); onClose() }.padding(vertical = 10.dp, horizontal = 8.dp)) {
+                            Text(p.label, color = KaivoTheme.colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(p.detail, color = KaivoTheme.colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Close", color = KaivoTheme.colors.royalGold) } },
+        )
         is DownloadDialog.Verify -> TextAskDialog("Verify checksum", dialog.task.expectedChecksum.orEmpty(), "Paste the MD5, SHA-1 or SHA-256 from the website", "Check", onClose) { actions.verify(dialog.task.id, it); onClose() }
         is DownloadDialog.Schedule -> {
             val presets = listOf("In 30 minutes" to 30 * 60_000L, "In 1 hour" to 3_600_000L, "In 3 hours" to 3 * 3_600_000L)

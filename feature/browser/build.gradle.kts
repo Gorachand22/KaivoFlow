@@ -37,9 +37,24 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.webkit)
     implementation(libs.zxing.core)
+    // Converting downloads (AV1/VP9 to H.264, smaller sizes, sound only) on the phone's own encoders.
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
+    implementation(libs.media3.common)
     implementation(libs.okhttp)
+    // Page monitor: background checks of watched pages.
+    implementation(libs.androidx.work.runtime.ktx)
+    // Optional network engine: Chrome's Cronet (HTTP/3, QUIC) from Google Play services, used through OkHttp.
+    implementation(libs.cronet.play)
+    implementation(libs.cronet.okhttp)
+    // Torrent plugin: only the Java side is in the app; the engine (.so) is downloaded when the plugin is installed.
+    implementation(libs.libtorrent4j)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // History lives in its own small database (one insert per visit instead of rewriting a JSON file).
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 }

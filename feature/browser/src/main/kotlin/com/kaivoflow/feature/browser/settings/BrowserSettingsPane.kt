@@ -1,5 +1,9 @@
 package com.kaivoflow.feature.browser.settings
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import androidx.lifecycle.viewModelScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -50,16 +54,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -96,7 +97,9 @@ class BrowserSettingsViewModel @Inject constructor(
     adBlock: AdBlockRepository,
     val passwords: com.kaivoflow.feature.browser.data.PasswordStore,
     private val libraryStore: com.kaivoflow.feature.browser.data.BrowserLibraryStore,
+    cronet: com.kaivoflow.feature.browser.download.CronetSetup,
 ) : ViewModel() {
+    val cronetState = cronet.state
     val library = libraryStore.library
     val privateIsolationAvailable: Boolean get() = runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
     private var unlockedUntil = 0L
@@ -110,15 +113,15 @@ class BrowserSettingsViewModel @Inject constructor(
     fun setSiteMask(host: String, on: Boolean) = store.update { it.copy(maskExceptions = if (on) it.maskExceptions - host else it.maskExceptions + host) }
 
     /** Settings, bookmarks, history, shortcuts, scripts and site rules as one JSON file. */
-    fun exportBackup(): String = com.kaivoflow.feature.browser.data.BrowserJson.encodeToString(
+    suspend fun exportBackup(): String = com.kaivoflow.feature.browser.data.BrowserJson.encodeToString(
         com.kaivoflow.core.browser.BrowserBackup.serializer(),
-        com.kaivoflow.core.browser.BrowserBackup(createdAt = System.currentTimeMillis(), settings = store.settings.value, library = libraryStore.library.value),
+        com.kaivoflow.core.browser.BrowserBackup(createdAt = System.currentTimeMillis(), settings = store.settings.value, library = libraryStore.fullLibrary()),
     )
 
     fun importBackup(text: String): Boolean = runCatching {
         val b = com.kaivoflow.feature.browser.data.BrowserJson.decodeFromString(com.kaivoflow.core.browser.BrowserBackup.serializer(), text)
         store.update { b.settings }
-        libraryStore.updateLibrary { b.library }
+        libraryStore.restore(b.library)
     }.isSuccess
 
     fun exportBookmarks(): String = com.kaivoflow.core.browser.BookmarkHtml.format(libraryStore.library.value.bookmarks)
@@ -132,6 +135,8 @@ class BrowserSettingsViewModel @Inject constructor(
     val settings: StateFlow<BrowserSettings> = store.settings
     val ruleCount: StateFlow<Int> = adBlock.ruleCount
     val cosmeticCount: StateFlow<Int> = adBlock.cosmeticCount
+    val scriptletCount: StateFlow<Int> = adBlock.scriptletCount
+    val resources = adBlock.resources.info
     val listStatus = adBlock.status
     val building = adBlock.building
     private val lists = adBlock
@@ -144,6 +149,17 @@ class BrowserSettingsViewModel @Inject constructor(
     fun clearCache() = engine.clearCache()
     fun clearCookies() = engine.clearCookies()
     fun clearStorage() = engine.clearWebStorage()
+    fun checkLeaks(list: List<com.kaivoflow.core.browser.SavedLogin>, done: (Map<String, Int>) -> Unit) {
+        viewModelScope.launch { done(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { passwords.checkLeaks(list) }) }
+    }
+    val proxySupported: Boolean get() = com.kaivoflow.feature.browser.engine.proxySupported
+}
+
+/** Lets the browser open its settings at one section (Shields › Global settings / Filter lists). */
+object BrowserSettingsNav {
+    @Volatile private var pending: String? = null
+    fun open(section: String) { pending = section }
+    internal fun take(): String? = pending.also { pending = null }
 }
 
 /**
@@ -158,8 +174,11 @@ fun BrowserSettingsPane() {
     val cosmetic by viewModel.cosmeticCount.collectAsStateWithLifecycle()
     val listStatus by viewModel.listStatus.collectAsStateWithLifecycle()
     val building by viewModel.building.collectAsStateWithLifecycle()
+    val scriptlets by viewModel.scriptletCount.collectAsStateWithLifecycle()
+    val res by viewModel.resources.collectAsStateWithLifecycle()
     val set: ((BrowserSettings) -> BrowserSettings) -> Unit = viewModel::update
-    var open by rememberSaveable { mutableStateOf("general") }
+    var open by rememberSaveable { mutableStateOf(BrowserSettingsNav.take() ?: "general") }
+    androidx.compose.runtime.LaunchedEffect(Unit) { BrowserSettingsNav.take()?.let { open = it } }
     fun toggle(key: String) { open = if (open == key) "" else key }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -178,6 +197,7 @@ fun BrowserSettingsPane() {
             ToggleRow("Select the address when tapped", null, s.selectUrlOnFocus, { v -> set { it.copy(selectUrlOnFocus = v) } })
             ToggleRow("Swipe the address bar to switch tabs", null, s.swipeAddressBarToSwitchTabs, { v -> set { it.copy(swipeAddressBarToSwitchTabs = v) } })
             ToggleRow("Undo after closing a tab", null, s.showTabClosedUndo, { v -> set { it.copy(showTabClosedUndo = v) } })
+            ChoiceRow("Tab switcher layout", listOf(false, true), s.tabsAsList, { if (it) "List" else "Grid" }) { v -> set { it.copy(tabsAsList = v) } }
             ChoiceRow("Back button on the first page", BackAction.entries, s.backAction, { it.label }) { v -> set { it.copy(backAction = v) } }
             TextSetting("Homepage", if (s.homepage == BrowserSettings.HOMEPAGE_START) "" else s.homepage, "Empty = Kaivo start page") { v ->
                 set { it.copy(homepage = v.trim().ifBlank { BrowserSettings.HOMEPAGE_START }) }
@@ -210,38 +230,55 @@ fun BrowserSettingsPane() {
             ToggleRow("Animate the badge when something is found", null, s.showCaptureBadgeAnimation, { v -> set { it.copy(showCaptureBadgeAnimation = v) } })
         }
 
-        Section("adblock", open, ::toggle, "Ad blocking", if (s.blockAds) "On · ${"%,d".format(rules)} network rules · ${"%,d".format(cosmetic)} hiding rules" else "Off", Icons.Rounded.Shield) {
-            ToggleRow("Block ads and trackers", if (building) "Updating the blocker…" else "${"%,d".format(rules)} rules active", s.blockAds, { v -> set { it.copy(blockAds = v) } })
+        Section("adblock", open, ::toggle, "Shields & ad blocking", if (s.blockAds) "On · ${s.adBlockLevel.label.lowercase()} · ${"%,d".format(rules)} rules" else "Off", Icons.Rounded.Shield) {
+            ToggleRow("Block ads and trackers", if (building) "Updating the blocker…" else "${"%,d".format(rules)} network rules · ${"%,d".format(cosmetic)} hiding rules · ${"%,d".format(scriptlets)} site scripts", s.blockAds, { v -> set { it.copy(blockAds = v) } })
+            ChoiceRow("Trackers & ads blocking", com.kaivoflow.core.browser.AdBlockLevel.entries, s.adBlockLevel, { it.label.substringBefore(" trackers") }) { v -> set { it.copy(adBlockLevel = v) } }
+            Text(s.adBlockLevel.detail, style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.inkSecondary, modifier = Modifier.padding(horizontal = 14.dp))
             ToggleRow("Hide ad boxes on pages", "Removes empty ad slots and banners (cosmetic filtering)", s.cosmeticFiltering, { v -> set { it.copy(cosmeticFiltering = v) } }, enabled = s.blockAds)
             ToggleRow("Stop ad redirects", "Blocks pages that jump to ad sites without a tap", s.blockAdRedirects, { v -> set { it.copy(blockAdRedirects = v) } }, enabled = s.blockAds)
+            ToggleRow("Remove tracking from links", "Strips fbclid, gclid, utm_… and similar before a page opens", s.stripTrackingParams, { v -> set { it.copy(stripTrackingParams = v) } })
+            ToggleRow("Skip tracker bounce links", "Goes straight to where a tracking redirect leads${if (res.debounceRules > 0) " · ${res.debounceRules} Brave rules" else ""}", s.debounceLinks, { v -> set { it.copy(debounceLinks = v) } })
+            ToggleRow("Upgrade connections to HTTPS", "Opens http sites securely when they support it, and falls back when they don't", s.httpsUpgrade, { v -> set { it.copy(httpsUpgrade = v) } })
+            ToggleRow("Offer a private tab for sensitive sites", "Asks before sites on Brave's Request-OTR list open in a normal tab", s.requestOtr, { v -> set { it.copy(requestOtr = v) } })
+            ToggleRow("Auto-redirect AMP pages", "Opens the publisher's own page instead of Google's AMP copy", s.deAmp, { v -> set { it.copy(deAmp = v) } })
             ChoiceRow("Pop-ups and new windows", PopupPolicy.entries, s.blockPopups, { it.label }) { v -> set { it.copy(blockPopups = v) } }
-            ToggleRow("Update lists automatically", "Every 4 days", s.autoUpdateFilterLists, { v -> set { it.copy(autoUpdateFilterLists = v) } })
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label("Filter lists")
-                Spacer(Modifier.weight(1f))
-                SmallButton("Update now", viewModel::updateLists)
+            ChoiceRow("Cookies", com.kaivoflow.core.browser.CookiePolicy.entries, com.kaivoflow.core.browser.SiteRules.globalCookies(s), { it.label.substringBefore(" cookies") }) { v ->
+                set { it.copy(enableCookies = v != com.kaivoflow.core.browser.CookiePolicy.BlockAll, blockThirdPartyCookies = v != com.kaivoflow.core.browser.CookiePolicy.AllowAll) }
             }
-            s.filterLists.forEach { list ->
-                val st = listStatus[list.id]
-                val sub = when {
-                    st?.updating == true -> "Downloading…"
-                    st?.error != null -> "Failed: ${st.error}"
-                    st != null && st.updatedAt > 0 -> "${com.kaivoflow.core.browser.formatBytes(st.sizeBytes)} · updated " + java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(java.util.Date(st.updatedAt))
-                    list.enabled -> "Waiting to download"
-                    else -> "Off"
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { ToggleRow(list.name, sub, list.enabled, { on -> viewModel.setListEnabled(list.id, on) }) }
-                    if (!list.builtIn) Text("Remove", color = KaivoTheme.colors.velvetRose, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { viewModel.removeList(list.id) }.padding(6.dp))
+            ToggleRow("Block fingerprinting", "Answers what trackers read with per-site noise, like Brave", s.fingerprintProtection, { v -> set { it.copy(fingerprintProtection = v) } })
+            if (s.fingerprintProtection) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.kaivoflow.core.browser.FingerprintApi.entries.forEach { api ->
+                        val on = api !in s.fingerprintAllowed
+                        Pill(api.label, on, { set { st -> st.copy(fingerprintAllowed = if (on) st.fingerprintAllowed + api else st.fingerprintAllowed - api) } })
+                    }
                 }
             }
-            var newListUrl by remember { mutableStateOf("") }
-            TextSetting("Add a list by address", newListUrl, "https://…/filters.txt") { newListUrl = it }
-            if (newListUrl.startsWith("http")) Row(Modifier.padding(horizontal = 14.dp)) { SmallButton("Add list") { viewModel.addList("", newListUrl.trim()); newListUrl = "" } }
+            Label("Site scripts")
+            Text(
+                when {
+                    res.scriptlets > 0 -> "${res.scriptlets} scriptlets · ${res.redirects} stand-ins · updated " + java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(java.util.Date(res.updatedAt)) +
+                        (res.error?.let { "\nLast update failed: $it" } ?: "")
+                    res.error != null -> "Download failed: ${res.error}"
+                    else -> "Downloading the code that removes YouTube and other in-page ads…"
+                },
+                style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.inkSecondary, modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Text("From uBlock Origin's resources and Brave's adblock-resources, refreshed with the lists", style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.inkMuted, modifier = Modifier.padding(horizontal = 14.dp))
             Label("Your own rules")
             CodeField(s.customBlockRules, "One per line:\n||ads.example.com^\nexample.com##.banner\n@@||allowed.com^") { v -> set { it.copy(customBlockRules = v) } }
+            val issues = remember(s.customBlockRules) { com.kaivoflow.core.browser.FilterLint.check(s.customBlockRules) }
+            if (s.customBlockRules.isNotBlank()) {
+                if (issues.isEmpty()) Text("✓ ${s.customBlockRules.lines().count { it.isNotBlank() && !it.trim().startsWith("!") }} rules, all understood", style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.statusSuccess, modifier = Modifier.padding(horizontal = 14.dp))
+                issues.take(20).forEach { i ->
+                    Text(
+                        "Line ${i.line}: ${i.message}", style = MaterialTheme.typography.bodySmall,
+                        color = if (i.error) KaivoTheme.colors.statusError else KaivoTheme.colors.statusWarning, modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp),
+                    )
+                }
+            }
             if (s.adBlockWhitelist.isNotEmpty()) {
-                Label("Sites where ads are allowed")
+                Label("Sites with Shields down")
                 s.adBlockWhitelist.sorted().forEach { host ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(host, color = KaivoTheme.colors.inkPrimary, modifier = Modifier.weight(1f))
@@ -249,6 +286,38 @@ fun BrowserSettingsPane() {
                     }
                 }
             }
+        }
+
+        Section("filters", open, ::toggle, "Filter lists", "${s.filterLists.count { it.enabled }} of ${s.filterLists.size} on · the lists Brave uses", Icons.Rounded.Shield) {
+            ToggleRow("Update lists automatically", "Every 4 days", s.autoUpdateFilterLists, { v -> set { it.copy(autoUpdateFilterLists = v) } })
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (building) "Building the blocker…" else "${"%,d".format(rules)} rules in use", color = KaivoTheme.colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.weight(1f))
+                SmallButton("Update now", viewModel::updateLists)
+            }
+            com.kaivoflow.core.browser.FilterGroup.entries.forEach { group ->
+                val lists = s.filterLists.filter { it.group == group }
+                if (lists.isEmpty()) return@forEach
+                Label(group.label)
+                lists.forEach { list ->
+                    val st = listStatus[list.id]
+                    val state = when {
+                        st?.updating == true -> "Downloading…"
+                        st?.error != null -> "Failed: ${st.error}"
+                        st != null && st.updatedAt > 0 -> "${com.kaivoflow.core.browser.formatBytes(st.sizeBytes)} · updated " + java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(java.util.Date(st.updatedAt))
+                        list.enabled -> "Waiting to download"
+                        else -> "Off"
+                    }
+                    val sub = listOf(list.summary, state).filter { it.isNotBlank() }.joinToString("\n")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { ToggleRow(list.name, sub, list.enabled, { on -> viewModel.setListEnabled(list.id, on) }) }
+                        if (!list.builtIn) Text("Remove", color = KaivoTheme.colors.velvetRose, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { viewModel.removeList(list.id) }.padding(6.dp))
+                    }
+                }
+            }
+            var newListUrl by remember { mutableStateOf("") }
+            TextSetting("Add a list by address", newListUrl, "https://…/filters.txt") { newListUrl = it }
+            if (newListUrl.startsWith("http")) Row(Modifier.padding(horizontal = 14.dp)) { SmallButton("Add list") { viewModel.addList("", newListUrl.trim()); newListUrl = "" } }
         }
 
         Section("mask", open, ::toggle, "Media mask", if (s.mediaMask) "On · blur ${s.maskBlur}px" else "Off", Icons.Rounded.BlurOn) {
@@ -287,16 +356,26 @@ fun BrowserSettingsPane() {
             Slider(s.retryLimit.toFloat(), { v -> set { it.copy(retryLimit = v.toInt().coerceIn(0, 20)) } }, valueRange = 0f..20f, steps = 19,
                 colors = SliderDefaults.colors(thumbColor = KaivoTheme.colors.royalGold, activeTrackColor = KaivoTheme.colors.royalGold), modifier = Modifier.padding(horizontal = 14.dp))
             ToggleRow("Smart split", "A connection that finishes early takes over half of the slowest part", s.smartSplit, { v -> set { it.copy(smartSplit = v) } })
+            val cronet by viewModel.cronetState.collectAsStateWithLifecycle()
+            ToggleRow(
+                "HTTP/3 network engine (Cronet)",
+                when (val c = cronet) {
+                    com.kaivoflow.feature.browser.download.CronetState.Off -> "Chrome's network engine with QUIC. Can help on weak or lossy mobile data; the standard engine is usually faster for big files on good networks."
+                    com.kaivoflow.feature.browser.download.CronetState.Starting -> "Starting…"
+                    is com.kaivoflow.feature.browser.download.CronetState.On -> "On · QUIC + HTTP/2 · Cronet ${c.version} from Play services"
+                    is com.kaivoflow.feature.browser.download.CronetState.Unavailable -> "Not available on this phone (${c.why}). Downloads use the standard engine."
+                },
+                s.cronetDownloads, { v -> set { it.copy(cronetDownloads = v) } },
+            )
             ChoiceRow("Stream (HLS) quality", com.kaivoflow.core.browser.HlsQuality.entries.filter { it != com.kaivoflow.core.browser.HlsQuality.Ask }, s.hlsVariant, { it.label }) { v -> set { it.copy(hlsVariant = v) } }
+            ToggleRow("Save streams as MP4", "Stream pieces (.ts) are joined into one MP4 that every gallery and player opens", s.streamsToMp4, { v -> set { it.copy(streamsToMp4 = v) } })
+            ChoiceRow("🦅 Hawk recording speed", listOf(0, 1, 2, 4, 8, 16), s.hawkSpeed, { if (it == 0) "Automatic (as fast as the site sends, muted)" else "${it}× (video plays muted)" }) { v -> set { it.copy(hawkSpeed = v) } }
+            ToggleRow("Keep plugins up to date", "Bear's yt-dlp updates itself once a day (Plugins: menu ▸ Plugins)", s.bearAutoUpdate, { v -> set { it.copy(bearAutoUpdate = v) } })
         }
 
-        Section("longpress", open, ::toggle, "Long-press menu & scripts", "${com.kaivoflow.core.browser.LongPressItem.entries.size - s.longPressHidden.size} menu items · ${s.userScripts.count { it.enabled }} scripts on", Icons.Rounded.TouchApp) {
+        Section("longpress", open, ::toggle, "Long-press menu", "${com.kaivoflow.core.browser.LongPressItem.entries.size - s.longPressHidden.size} menu items", Icons.Rounded.TouchApp) {
             Text("Long-press a link, image or video in the browser and tap the gear to choose and reorder items.", color = KaivoTheme.colors.inkSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { SmallButton("Reset long-press menu") { set { it.copy(longPressOrder = emptyList(), longPressHidden = emptySet()) } } }
-            Label("User scripts (manage from the browser menu)")
-            s.userScripts.forEach { us ->
-                ToggleRow(us.name, us.matches.joinToString(", "), us.enabled, { on -> set { st -> st.copy(userScripts = st.userScripts.map { if (it.id == us.id) it.copy(enabled = on) else it }) } })
-            }
         }
         Section("privacy", open, ::toggle, "Privacy & security", "Cookies, tracking, what is cleared", Icons.Rounded.Lock) {
             ToggleRow("Allow cookies", "Needed to stay signed in", s.enableCookies, { v -> set { it.copy(enableCookies = v) } }, icon = Icons.Rounded.Cookie)
@@ -310,11 +389,24 @@ fun BrowserSettingsPane() {
                 if (viewModel.privateIsolationAvailable) "Private tabs never see your normal logins; all wiped when the last one closes" else "Needs a newer Android System WebView",
                 s.isolatePrivateTabs && viewModel.privateIsolationAvailable, { v -> set { it.copy(isolatePrivateTabs = v) } }, enabled = viewModel.privateIsolationAvailable,
             )
-            ToggleRow("Fingerprinting protection", "Adds noise to canvas, audio and hardware details trackers read. A few sites may act oddly", s.fingerprintProtection, { v -> set { it.copy(fingerprintProtection = v) } })
-            val banners = s.filterLists.firstOrNull { it.id == "annoyances" }
-            if (banners != null) ToggleRow("Hide cookie banners", "Uses the cookie-notice filter list", banners.enabled, { v -> viewModel.setListEnabled("annoyances", v) })
+            ToggleRow("Fingerprinting protection", "Adds per-site noise to canvas, audio and hardware details trackers read. Fine-tune in Shields", s.fingerprintProtection, { v -> set { it.copy(fingerprintProtection = v) } })
+            val banners = s.filterLists.firstOrNull { it.id == "cookie-notices" }
+            if (banners != null) ToggleRow("Hide cookie banners", "Uses Brave's cookie-notice lists", banners.enabled, { v -> viewModel.setListEnabled("cookie-notices", v) })
             ToggleRow("Open sites your network blocks", "When your internet provider blocks a site through DNS (it just times out), the browser looks it up over encrypted DNS and opens it", s.unblockWithSecureDns, { v -> set { it.copy(unblockWithSecureDns = v) } })
             PrivateDnsCard()
+            Label("Proxy")
+            if (!viewModel.proxySupported) Text("This phone's Android System WebView can't use a proxy. Update it from the Play Store.", style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.statusWarning, modifier = Modifier.padding(horizontal = 14.dp))
+            ChoiceRow("Send pages through", com.kaivoflow.core.browser.ProxyMode.entries, s.proxyMode, { it.label }) { v -> set { it.copy(proxyMode = v) } }
+            if (s.proxyMode != com.kaivoflow.core.browser.ProxyMode.Off) {
+                TextSetting("Proxy server", s.proxyHost, "127.0.0.1 or proxy.example.com") { v -> set { it.copy(proxyHost = v.trim()) } }
+                TextSetting("Port", if (s.proxyPort == 0) "" else s.proxyPort.toString(), "1080 for SOCKS, 8080 for HTTP") { v -> set { it.copy(proxyPort = v.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) } }
+                Label("Go direct for (one per line)")
+                CodeField(s.proxyBypass, "*.bank.com\nintranet.local") { v -> set { it.copy(proxyBypass = v) } }
+                Text(
+                    if (s.proxyHost.isBlank() || s.proxyPort !in 1..65535) "Enter the server and port to turn it on" else "On for every tab. Downloads use their own connection; local addresses always go direct.",
+                    style = MaterialTheme.typography.bodySmall, color = KaivoTheme.colors.inkSecondary, modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            }
             ToggleRow("Safe Browsing", "Warns about dangerous sites", s.safeBrowsing, { v -> set { it.copy(safeBrowsing = v) } })
             ToggleRow("Ignore certificate errors", "Dangerous: only for your own test servers", s.ignoreSslErrors, { v -> set { it.copy(ignoreSslErrors = v) } })
             Label("When leaving the browser")
@@ -335,6 +427,15 @@ fun BrowserSettingsPane() {
             ToggleRow("Player gestures", "Double-tap to skip, swipe for brightness, volume and seeking", s.videoGestures, { v -> set { it.copy(videoGestures = v) } })
             ChoiceRow("Double-tap skips", listOf(5, 10, 15, 30), s.seekSeconds, { "$it s" }) { v -> set { it.copy(seekSeconds = v) } }
             ToggleRow("Autoplay media", "Let pages start videos with sound by themselves", s.autoplayMedia, { v -> set { it.copy(autoplayMedia = v) } })
+            Label("YouTube")
+            ToggleRow("Skip sponsors (SponsorBlock)", "Jumps over parts the community marked; only a 4-character hash of the video is sent", s.sponsorBlock, { v -> set { it.copy(sponsorBlock = v) } })
+            if (s.sponsorBlock) {
+                val cats = listOf("sponsor" to "Sponsors", "selfpromo" to "Self-promotion", "interaction" to "\"Subscribe\" reminders", "intro" to "Intros", "outro" to "End cards", "preview" to "Previews / recaps", "filler" to "Filler and jokes", "music_offtopic" to "Non-music in music videos")
+                cats.forEach { (id, label) ->
+                    ToggleRow(label, null, id in s.sponsorCategories, { v -> set { it.copy(sponsorCategories = if (v) it.sponsorCategories + id else it.sponsorCategories - id) } })
+                }
+            }
+            ToggleRow("Show dislikes", "Brings back the dislike count (Return YouTube Dislike estimates)", s.showDislikes, { v -> set { it.copy(showDislikes = v) } })
         }
 
         val logins by viewModel.passwords.logins.collectAsStateWithLifecycle()
@@ -372,6 +473,7 @@ fun BrowserSettingsPane() {
             ChoiceRow("Microphone", SitePermission.entries, s.microphonePermission, { it.label }) { v -> set { it.copy(microphonePermission = v) } }
             ChoiceRow("Location", SitePermission.entries, s.locationPermission, { it.label }) { v -> set { it.copy(locationPermission = v) } }
             ChoiceRow("Open other apps from links", SitePermission.entries, s.allowExternalApps, { it.label }) { v -> set { it.copy(allowExternalApps = v) } }
+            PermissionAudit(s, set)
         }
 
         Section("advanced", open, ::toggle, "Advanced", "JavaScript, user agent, developer options", Icons.Rounded.Tune) {
@@ -445,6 +547,8 @@ private fun PasswordsSection(viewModel: BrowserSettingsViewModel, s: BrowserSett
                 save = viewModel.passwords::update,
                 add = viewModel.passwords::save,
                 delete = viewModel.passwords::delete,
+                addWithTotp = viewModel.passwords::add,
+                checkLeaks = viewModel::checkLeaks,
             ),
         )
     }
@@ -498,9 +602,10 @@ private fun SitesSection(viewModel: BrowserSettingsViewModel, s: BrowserSettings
 private fun BackupSection(viewModel: BrowserSettingsViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun read(uri: android.net.Uri?): String? = uri?.let { u -> runCatching { context.contentResolver.openInputStream(u)?.use { it.readBytes().decodeToString() } }.getOrNull() }
     fun write(uri: android.net.Uri?, text: String, done: String) { uri?.let { u -> runCatching { context.contentResolver.openOutputStream(u)?.use { it.write(text.toByteArray()) } }.onSuccess { message = done }.onFailure { message = "Couldn't write the file" } } }
-    val exportAll = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { write(it, viewModel.exportBackup(), "Browser data saved") }
+    val exportAll = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) scope.launch { write(uri, viewModel.exportBackup(), "Browser data saved") } }
     val importAll = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
         read(uri)?.let { message = if (viewModel.importBackup(it)) "Browser data restored" else "That file isn't a Kaivo Browser backup" }
     }
@@ -687,5 +792,41 @@ private fun SmallButton(text: String, onClick: () -> Unit) {
     )
 }
 
-@Suppress("unused")
-private val keepColor = Color.Unspecified
+
+/**
+ * Which sites hold which powers: every site-specific permission and Shields exception in one place, each with a
+ * one-tap revoke.
+ */
+@Composable
+private fun PermissionAudit(s: BrowserSettings, set: ((BrowserSettings) -> BrowserSettings) -> Unit) {
+    val colors = KaivoTheme.colors
+    data class Grant(val host: String, val what: String, val revoke: (BrowserSettings) -> BrowserSettings)
+    val grants = buildList {
+        s.siteRules.forEach { r ->
+            fun rule(change: (com.kaivoflow.core.browser.SiteRule) -> com.kaivoflow.core.browser.SiteRule): (BrowserSettings) -> BrowserSettings =
+                { st -> st.copy(siteRules = com.kaivoflow.core.browser.SiteRules.upsert(st.siteRules, r.host, change)) }
+            if (r.camera == SitePermission.Allow) add(Grant(r.host, "Camera", rule { it.copy(camera = null) }))
+            if (r.microphone == SitePermission.Allow) add(Grant(r.host, "Microphone", rule { it.copy(microphone = null) }))
+            if (r.location == SitePermission.Allow) add(Grant(r.host, "Location", rule { it.copy(location = null) }))
+            if (r.externalApps == SitePermission.Allow) add(Grant(r.host, "Opens other apps", rule { it.copy(externalApps = null) }))
+            if (r.cookies == com.kaivoflow.core.browser.CookiePolicy.AllowAll) add(Grant(r.host, "All cookies allowed", rule { it.copy(cookies = null) }))
+            if (r.fingerprint == false) add(Grant(r.host, "Fingerprinting allowed", rule { it.copy(fingerprint = null) }))
+        }
+        s.adBlockWhitelist.forEach { h -> add(Grant(h, "Shields down", { st -> st.copy(adBlockWhitelist = st.adBlockWhitelist - h) })) }
+    }
+    Label("Permission audit")
+    if (grants.isEmpty()) {
+        Text("No site has extra permissions. Sites ask when they need something.", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+        return
+    }
+    Text("${grants.size} grants on ${grants.map { it.host }.distinct().size} sites", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary, modifier = Modifier.padding(horizontal = 14.dp))
+    grants.sortedWith(compareBy({ it.what }, { it.host })).forEach { g ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(g.host, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium)
+                Text(g.what, color = colors.statusWarning, style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Revoke", color = colors.velvetRose, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { set(g.revoke) }.padding(6.dp))
+        }
+    }
+}

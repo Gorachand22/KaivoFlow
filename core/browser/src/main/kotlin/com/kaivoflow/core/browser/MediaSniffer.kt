@@ -56,6 +56,34 @@ object MediaSniffer {
 
     const val URL_LENGTH_MAX = 4096
 
+    /**
+     * The whole file behind a piece request. Players ask for a file in slices by putting the byte range in the
+     * address (Instagram/Facebook: bytestart/byteend; YouTube: range=0-12345); without it the server sends it all.
+     */
+    fun wholeFile(url: String): String {
+        val q = url.indexOf('?').takeIf { it >= 0 } ?: return url
+        val kept = url.substring(q + 1).substringBefore('#').split('&').filterNot { p ->
+            val k = p.substringBefore('=').lowercase()
+            k == "bytestart" || k == "byteend" || (k == "range" && p.substringAfter('=').matches(Regex("\\d+-\\d*")))
+        }
+        val base = url.substring(0, q)
+        return if (kept.isEmpty() || kept.all { it.isEmpty() }) base else base + "?" + kept.joinToString("&")
+    }
+
+    /**
+     * A page title that can name a file. A media file opened on its own gets its address as the title
+     * ("site.com/vids/a.mkv"): that is no title, and would make "site.com_vids_a.mkv.mkv".
+     */
+    fun usableTitle(title: String?): String? = title?.trim()?.takeIf { t ->
+        t.isNotBlank() && !t.startsWith("http", true) && !(' ' !in t && ('/' in t || Regex("^[\\w-]+(\\.[\\w-]+)+$").matches(t)))
+    }
+
+    /** Hosts that send picture and sound as separate tracks (DASH): one file with sound needs Bear. */
+    fun splitTracksHost(url: String): Boolean {
+        val host = url.substringAfter("://").substringBefore('/').lowercase()
+        return host.endsWith("fbcdn.net") || host.endsWith("googlevideo.com") || host.endsWith("cdninstagram.com")
+    }
+
     private val ambiguous = setOf("ogg", "webm")
 
     fun extensionOf(url: String): String? {

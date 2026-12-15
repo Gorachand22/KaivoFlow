@@ -295,7 +295,7 @@
                         clearTimeout(timeoutTimer);
                         timeoutTimer = null;
                     }
-                    igActiveDownloadSkip = null;
+                    if (igActiveDownloadSkip === skipThis) igActiveDownloadSkip = null;
                     try { port.onMessage.removeListener(messageHandler); } catch (e) {}
                     try { port.onDisconnect.removeListener(disconnectHandler); } catch (e) {}
                 }
@@ -306,7 +306,7 @@
                     reject(new Error('Extension context invalidated or reloaded. Please refresh the page (F5).'));
                 };
 
-                igActiveDownloadSkip = function () {
+                var skipThis = function () {
                     if (settled) return;
                     isSkipTriggered = true;
                     try {
@@ -318,9 +318,12 @@
                     cleanup();
                     resolve({ skipped: true, filename: filename });
                 };
+                igActiveDownloadSkip = skipThis;
 
                 function messageHandler(msg) {
                     if (!msg || settled) return;
+                    // Several files share this channel: only messages about this file (or about all) count.
+                    if (msg.filename && msg.filename !== filename) return;
 
                     if (msg.type === 'PROGRESS') {
                         resetTimeout();
@@ -805,14 +808,14 @@
             'right: 24px',
             'z-index: 2147483647',
             'width: 360px',
-            'background: rgba(18, 18, 18, 0.95)',
+            'background: rgba(18, 16, 28, 0.95)',
             'backdrop-filter: blur(16px)',
             '-webkit-backdrop-filter: blur(16px)',
             'border: 1px solid rgba(255, 255, 255, 0.15)',
-            'box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8), 0 0 25px rgba(225, 48, 108, 0.25)',
+            'box-shadow: 0 20px 50px rgba(9, 8, 14, 0.8), 0 0 25px rgba(157, 123, 255, 0.25)',
             'border-radius: 16px',
             'padding: 16px',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
             'color: #f5f5f5',
             'box-sizing: border-box',
             'transition: transform 0.2s ease, opacity 0.2s ease'
@@ -822,7 +825,7 @@
             <!-- Header -->
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
                 <div style="display:flex;align-items:center;gap:10px;">
-                    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(220,39,67,0.5);">
+                    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(157,123,255,0.5);">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
                             <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
@@ -831,10 +834,10 @@
                     </div>
                     <div>
                         <div id="ss_ig_status" style="font-size:13px;font-weight:800;letter-spacing:0.3px;color:#fff;">Kaivo • Instagram</div>
-                        <div id="ss_ig_substatus" style="font-size:11px;color:#a8a8a8;">@${username} • Sequential Stream</div>
+                        <div id="ss_ig_substatus" style="font-size:11px;color:#B4AEC8;">@${username} • One by one, multi-part engine</div>
                     </div>
                 </div>
-                <div id="ss_ig_badge" style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(225,48,108,0.2);color:#e1306c;border:1px solid rgba(225,48,108,0.3);text-transform:uppercase;letter-spacing:0.5px;">
+                <div id="ss_ig_badge" style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(157,123,255,0.2);color:#9D7BFF;border:1px solid rgba(157,123,255,0.3);text-transform:uppercase;letter-spacing:0.5px;">
                     SCANNING
                 </div>
             </div>
@@ -842,45 +845,45 @@
             <!-- Stats Bar -->
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;background:rgba(255,255,255,0.05);border-radius:10px;padding:8px 10px;margin-bottom:12px;">
                 <div style="text-align:center;">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Scanned</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Scanned</div>
                     <div id="ss_ig_stat_scanned" style="font-size:14px;font-weight:700;color:#fff;">0</div>
                 </div>
                 <div style="text-align:center;border-left:1px solid rgba(255,255,255,0.08);border-right:1px solid rgba(255,255,255,0.08);">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Downloaded</div>
-                    <div id="ss_ig_stat_downloaded" style="font-size:14px;font-weight:700;color:#00ba7c;">0</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Downloaded</div>
+                    <div id="ss_ig_stat_downloaded" style="font-size:14px;font-weight:700;color:#3EE0A5;">0</div>
                 </div>
                 <div style="text-align:center;">
-                    <div style="font-size:9px;color:#8e8e8e;text-transform:uppercase;font-weight:600;">Skipped</div>
-                    <div id="ss_ig_stat_skipped" style="font-size:14px;font-weight:700;color:#f87171;">0</div>
+                    <div style="font-size:9px;color:#B4AEC8;text-transform:uppercase;font-weight:600;">Skipped</div>
+                    <div id="ss_ig_stat_skipped" style="font-size:14px;font-weight:700;color:#FF8FA8;">0</div>
                 </div>
             </div>
 
             <!-- Active Download Card with Cross Skip Button -->
             <div id="ss_ig_prog_wrap" style="display:none;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px;margin-bottom:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                    <div id="ss_ig_item_label" style="font-size:11px;font-weight:700;color:#e1306c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;">
+                    <div id="ss_ig_item_label" style="font-size:11px;font-weight:700;color:#9D7BFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;">
                         Post #1 • Item 1/1
                     </div>
                     <!-- Red Cross Skip Button -->
-                    <button id="ss_ig_btn_skip_item" type="button" title="Skip this file and download next" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                    <button id="ss_ig_btn_skip_item" type="button" title="Skip this file and download next" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                             <line x1="18" y1="6" x2="6" y2="18"></line>
                             <line x1="6" y1="6" x2="18" y2="18"></line>
                         </svg>
                     </button>
                 </div>
-                <div id="ss_ig_file_lbl" style="font-size:11px;color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:6px;font-family:monospace;">
+                <div id="ss_ig_file_lbl" style="font-size:11px;color:#F8F6FC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:6px;font-family:monospace;">
                     ig_post.mp4
                 </div>
                 <!-- Progress Track -->
                 <div style="width:100%;height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_ig_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg, #f09433, #e6683c, #dc2743, #bc1888);border-radius:999px;transition:width 0.15s ease;"></div>
+                    <div id="ss_ig_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg, #F3C677, #E3B07E, #C99A9F, #9D7BFF);border-radius:999px;transition:width 0.15s ease;"></div>
                 </div>
                 <!-- Numbers -->
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8e8e8e;">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
                     <span id="ss_ig_bytes_lbl">0 MB / 0 MB</span>
                     <div style="display:flex;gap:8px;">
-                        <span id="ss_ig_speed_lbl" style="color:#00ba7c;font-weight:600;">0 MB/s</span>
+                        <span id="ss_ig_speed_lbl" style="color:#3EE0A5;font-weight:600;">0 MB/s</span>
                         <span id="ss_ig_pct_lbl" style="font-weight:700;color:#fff;">0%</span>
                     </div>
                 </div>
@@ -891,7 +894,7 @@
                 <button id="ss_ig_btn_pause" style="flex:1;height:34px;border-radius:999px;background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                     Pause
                 </button>
-                <button id="ss_ig_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
+                <button id="ss_ig_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(255,107,139,0.18);color:#FF8FA8;border:1px solid rgba(255,107,139,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                     Stop
                 </button>
             </div>
@@ -921,14 +924,14 @@
 
         if (igHudElements.btnSkipItem) {
             igHudElements.btnSkipItem.onmouseenter = function () {
-                igHudElements.btnSkipItem.style.background = '#ef4444';
+                igHudElements.btnSkipItem.style.background = '#FF6B8B';
                 igHudElements.btnSkipItem.style.color = '#ffffff';
                 igHudElements.btnSkipItem.style.transform = 'scale(1.15)';
-                igHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(239,68,68,0.6)';
+                igHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(255,107,139,0.6)';
             };
             igHudElements.btnSkipItem.onmouseleave = function () {
-                igHudElements.btnSkipItem.style.background = 'rgba(239,68,68,0.2)';
-                igHudElements.btnSkipItem.style.color = '#ef4444';
+                igHudElements.btnSkipItem.style.background = 'rgba(255,107,139,0.2)';
+                igHudElements.btnSkipItem.style.color = '#FF6B8B';
                 igHudElements.btnSkipItem.style.transform = 'scale(1)';
                 igHudElements.btnSkipItem.style.boxShadow = 'none';
             };
@@ -981,15 +984,15 @@
                 'right: 24px',
                 'z-index: 2147483647',
                 'width: 340px',
-                'background: rgba(18, 18, 18, 0.95)',
+                'background: rgba(18, 16, 28, 0.95)',
                 'backdrop-filter: blur(16px)',
                 '-webkit-backdrop-filter: blur(16px)',
                 'border: 1px solid rgba(255, 255, 255, 0.18)',
-                'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7), 0 0 20px rgba(225, 48, 108, 0.25)',
+                'box-shadow: 0 16px 40px rgba(9, 8, 14, 0.7), 0 0 20px rgba(157, 123, 255, 0.25)',
                 'border-radius: 14px',
                 'padding: 14px 16px',
-                'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                'color: #f7f9f9',
+                'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+                'color: #F8F6FC',
                 'box-sizing: border-box',
                 'transition: opacity 0.25s ease, transform 0.25s ease'
             ].join(';');
@@ -997,14 +1000,14 @@
             toast.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                     <div style="display:flex;align-items:center;gap:8px;max-width:260px;overflow:hidden;">
-                        <div style="width:22px;height:22px;border-radius:6px;background:linear-gradient(45deg,#f09433,#dc2743,#bc1888);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                        <div style="width:22px;height:22px;border-radius:6px;background:linear-gradient(45deg,#F3C677,#C99A9F,#9D7BFF);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
                             </svg>
                         </div>
-                        <span id="ss_ig_toast_file" style="font-size:12px;font-weight:600;color:#e7e9ea;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
+                        <span id="ss_ig_toast_file" style="font-size:12px;font-weight:600;color:#F8F6FC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
                     </div>
-                    <button id="ss_ig_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                    <button id="ss_ig_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                             <line x1="18" y1="6" x2="6" y2="18"></line>
                             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -1012,13 +1015,13 @@
                     </button>
                 </div>
                 <div style="width:100%;height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_ig_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#f09433,#dc2743,#bc1888);border-radius:999px;transition:width 0.15s ease;"></div>
+                    <div id="ss_ig_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#F3C677,#C99A9F,#9D7BFF);border-radius:999px;transition:width 0.15s ease;"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8e8e8e;">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
                     <span id="ss_ig_toast_bytes">0 MB / 0 MB</span>
                     <div style="display:flex;gap:8px;">
-                        <span id="ss_ig_toast_speed" style="color:#00ba7c;font-weight:600;">0 MB/s</span>
-                        <span id="ss_ig_toast_pct" style="font-weight:700;color:#e1306c;">0%</span>
+                        <span id="ss_ig_toast_speed" style="color:#3EE0A5;font-weight:600;">0 MB/s</span>
+                        <span id="ss_ig_toast_pct" style="font-weight:700;color:#9D7BFF;">0%</span>
                     </div>
                 </div>
             `;
@@ -1028,13 +1031,13 @@
 
             var crossBtn = toast.querySelector('#ss_ig_toast_cross');
             crossBtn.onmouseenter = function () {
-                crossBtn.style.background = '#ef4444';
+                crossBtn.style.background = '#FF6B8B';
                 crossBtn.style.color = '#fff';
                 crossBtn.style.transform = 'scale(1.15)';
             };
             crossBtn.onmouseleave = function () {
-                crossBtn.style.background = 'rgba(239,68,68,0.2)';
-                crossBtn.style.color = '#ef4444';
+                crossBtn.style.background = 'rgba(255,107,139,0.2)';
+                crossBtn.style.color = '#FF6B8B';
                 crossBtn.style.transform = 'scale(1)';
             };
             crossBtn.onclick = function (e) {
@@ -1057,7 +1060,7 @@
             igSingleToast.style.transform = 'translateY(0)';
             igSingleToastElements.file.textContent = filename;
             igSingleToastElements.fill.style.width = '0%';
-            igSingleToastElements.fill.style.background = 'linear-gradient(90deg,#f09433,#dc2743,#bc1888)';
+            igSingleToastElements.fill.style.background = 'linear-gradient(90deg,#F3C677,#C99A9F,#9D7BFF)';
             igSingleToastElements.pct.textContent = '0%';
             igSingleToastElements.bytes.textContent = '0 MB / 0 MB';
             igSingleToastElements.speed.textContent = '0 MB/s';
@@ -1082,7 +1085,7 @@
             igSingleToastElements.cross.style.display = 'none';
             if (isSuccess) {
                 igSingleToastElements.fill.style.width = '100%';
-                igSingleToastElements.fill.style.background = '#00ba7c';
+                igSingleToastElements.fill.style.background = '#3EE0A5';
             }
         }
         setTimeout(function () {
@@ -1112,7 +1115,7 @@
         overlay.style.cssText = [
             'position: fixed',
             'inset: 0',
-            'background: rgba(0, 0, 0, 0.75)',
+            'background: rgba(9, 8, 14, 0.75)',
             'backdrop-filter: blur(8px)',
             '-webkit-backdrop-filter: blur(8px)',
             'z-index: 2147483646',
@@ -1120,15 +1123,15 @@
             'align-items: center',
             'justify-content: center',
             'padding: 16px',
-            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
         ].join(';');
 
         var defaultFolder = 'ig_' + username;
 
         overlay.innerHTML = `
-            <div style="width:440px;max-width:100%;background:#121212;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.85);color:#f5f5f5;box-sizing:border-box;">
+            <div style="width:440px;max-width:100%;background:#121212;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(9,8,14,0.85);color:#f5f5f5;box-sizing:border-box;">
                 <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
-                    <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 16px rgba(220,39,67,0.5);">
+                    <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 0 16px rgba(157,123,255,0.5);">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
                             <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
@@ -1137,35 +1140,35 @@
                     </div>
                     <div>
                         <div style="font-size:18px;font-weight:800;letter-spacing:0.3px;">Instagram Media Downloader</div>
-                        <div style="font-size:13px;color:#a8a8a8;">@${username} • Sequential Stream (No ZIP)</div>
+                        <div style="font-size:13px;color:#B4AEC8;">@${username} • One by one, multi-part engine (No ZIP)</div>
                     </div>
                 </div>
 
                 <!-- Folder Name -->
                 <div style="margin-bottom:16px;">
-                    <label style="display:block;font-size:12px;font-weight:700;color:#e0e0e0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">
+                    <label style="display:block;font-size:12px;font-weight:700;color:#F8F6FC;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">
                         Save Folder Name
                     </label>
                     <input id="ss_ig_folder_input" type="text" value="${defaultFolder}" style="width:100%;height:40px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.18);border-radius:10px;padding:0 12px;color:#fff;font-size:14px;box-sizing:border-box;outline:none;" />
-                    <div style="font-size:11px;color:#8e8e8e;margin-top:4px;">Files will be saved in: Downloads / <span id="ss_ig_folder_preview" style="color:#e1306c;">${defaultFolder}</span></div>
+                    <div style="font-size:11px;color:#B4AEC8;margin-top:4px;">Files will be saved in: Downloads / <span id="ss_ig_folder_preview" style="color:#9D7BFF;">${defaultFolder}</span></div>
                 </div>
 
                 <!-- Media Filter -->
                 <div style="margin-bottom:16px;">
-                    <label style="display:block;font-size:12px;font-weight:700;color:#e0e0e0;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
+                    <label style="display:block;font-size:12px;font-weight:700;color:#F8F6FC;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">
                         Media Type Filter
                     </label>
                     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
                         <label style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);border-radius:10px;cursor:pointer;font-size:12px;font-weight:600;">
-                            <input type="radio" name="ss_ig_filter" value="both" checked style="accent-color:#e1306c;" />
+                            <input type="radio" name="ss_ig_filter" value="both" checked style="accent-color:#9D7BFF;" />
                             <span>All Media</span>
                         </label>
                         <label style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);border-radius:10px;cursor:pointer;font-size:12px;font-weight:600;">
-                            <input type="radio" name="ss_ig_filter" value="videos" style="accent-color:#e1306c;" />
+                            <input type="radio" name="ss_ig_filter" value="videos" style="accent-color:#9D7BFF;" />
                             <span>Videos Only</span>
                         </label>
                         <label style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);border-radius:10px;cursor:pointer;font-size:12px;font-weight:600;">
-                            <input type="radio" name="ss_ig_filter" value="images" style="accent-color:#e1306c;" />
+                            <input type="radio" name="ss_ig_filter" value="images" style="accent-color:#9D7BFF;" />
                             <span>Photos Only</span>
                         </label>
                     </div>
@@ -1173,23 +1176,23 @@
 
                 <!-- Posts Limit Range -->
                 <div style="margin-bottom:20px;">
-                    <label style="display:block;font-size:12px;font-weight:700;color:#e0e0e0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">
+                    <label style="display:block;font-size:12px;font-weight:700;color:#F8F6FC;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">
                         Post Download Limit
                     </label>
                     <div style="display:flex;gap:10px;align-items:center;">
                         <input id="ss_ig_limit_input" type="number" min="1" max="10000" placeholder="All posts (no limit)" style="flex:1;height:40px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.18);border-radius:10px;padding:0 12px;color:#fff;font-size:14px;box-sizing:border-box;outline:none;" />
                     </div>
-                    <div style="font-size:11px;color:#8e8e8e;margin-top:4px;">Leave empty to download all posts until the end of the profile.</div>
+                    <div style="font-size:11px;color:#B4AEC8;margin-top:4px;">Leave empty to download all posts until the end of the profile.</div>
                 </div>
 
                 <!-- Option: Use Post Caption as Filename -->
                 <div style="margin-bottom:18px;">
                     <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;user-select:none;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px 14px;">
-                        <input type="checkbox" id="ss_ig_opt_caption_name" ${localStorage.getItem('ss_use_caption_name') === '1' ? 'checked' : ''} style="accent-color:#e1306c;width:18px;height:18px;margin-top:2px;cursor:pointer;" />
+                        <input type="checkbox" id="ss_ig_opt_caption_name" ${localStorage.getItem('ss_use_caption_name') === '1' ? 'checked' : ''} style="accent-color:#9D7BFF;width:18px;height:18px;margin-top:2px;cursor:pointer;" />
                         <div>
                             <div style="font-size:13px;font-weight:700;color:#fff;">Name files using post caption</div>
-                            <div style="font-size:11px;color:#8e8e8e;margin-top:2px;line-height:1.4;">
-                                Uses caption text e.g. <b style="color:#e1306c;">Caption_1.jpg</b> with auto-numbering <b style="color:#e1306c;">(2)</b> for duplicate captions.
+                            <div style="font-size:11px;color:#B4AEC8;margin-top:2px;line-height:1.4;">
+                                Uses caption text e.g. <b style="color:#9D7BFF;">Caption_1.jpg</b> with auto-numbering <b style="color:#9D7BFF;">(2)</b> for duplicate captions.
                             </div>
                         </div>
                     </label>
@@ -1200,7 +1203,7 @@
                     <button id="ss_ig_modal_cancel" style="flex:1;height:42px;border-radius:999px;background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:14px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                         Cancel
                     </button>
-                    <button id="ss_ig_modal_start" style="flex:1.6;height:42px;border-radius:999px;background:linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(220,39,67,0.4);transition:transform 0.15s ease;">
+                    <button id="ss_ig_modal_start" style="flex:1.6;height:42px;border-radius:999px;background:linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%);color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(157,123,255,0.4);transition:transform 0.15s ease;">
                         Start Download
                     </button>
                 </div>
@@ -1289,16 +1292,16 @@
         var hud = igCreateHud(
             username,
             function () { // Pause Toggle
-                igIsPaused = !igIsPaused;
+                igIsPaused = !igIsPaused; try { var pausePort = igGetPort(); if (pausePort) pausePort.postMessage({ action: igIsPaused ? 'PAUSE_DOWNLOAD' : 'RESUME_DOWNLOAD' }); } catch (e) { }
                 if (hud.btnPause) {
                     hud.btnPause.textContent = igIsPaused ? 'Resume' : 'Pause';
-                    hud.btnPause.style.background = igIsPaused ? 'rgba(0,186,124,0.2)' : 'rgba(255,255,255,0.1)';
-                    hud.btnPause.style.color = igIsPaused ? '#00ba7c' : '#fff';
+                    hud.btnPause.style.background = igIsPaused ? 'rgba(62,224,165,0.2)' : 'rgba(255,255,255,0.1)';
+                    hud.btnPause.style.color = igIsPaused ? '#3EE0A5' : '#fff';
                 }
                 if (hud.badge) {
                     hud.badge.textContent = igIsPaused ? 'PAUSED' : 'DOWNLOADING';
-                    hud.badge.style.background = igIsPaused ? 'rgba(234,179,8,0.2)' : 'rgba(225,48,108,0.2)';
-                    hud.badge.style.color = igIsPaused ? '#eab308' : '#e1306c';
+                    hud.badge.style.background = igIsPaused ? 'rgba(234,179,8,0.2)' : 'rgba(157,123,255,0.2)';
+                    hud.badge.style.color = igIsPaused ? '#FFBE55' : '#9D7BFF';
                 }
             },
             function () { // Stop
@@ -1306,14 +1309,18 @@
                 igSkipActiveDownload();
                 if (hud.badge) {
                     hud.badge.textContent = 'STOPPING';
-                    hud.badge.style.background = 'rgba(239,68,68,0.2)';
-                    hud.badge.style.color = '#f87171';
+                    hud.badge.style.background = 'rgba(255,107,139,0.2)';
+                    hud.badge.style.color = '#FF8FA8';
                 }
             }
         );
 
         var countScanned = 0;
         var countDownloaded = 0;
+        // Files go to KaivoFlow's download engine one after another; the engine splits each over many connections.
+        var igPool = Kaivo.pool();
+        var igLastLabel = '';
+        var igProg = Kaivo.progressGroup(function (b, t, sp, pct, label) { igUpdateHudProgress(b, t, sp, pct, label, igLastLabel); });
         var countSkipped = 0;
 
         function updateCounts() {
@@ -1337,8 +1344,8 @@
                 if (igIsStopped) break;
 
                 hud.badge.textContent = 'SCANNING';
-                hud.badge.style.background = 'rgba(225,48,108,0.2)';
-                hud.badge.style.color = '#e1306c';
+                hud.badge.style.background = 'rgba(157,123,255,0.2)';
+                hud.badge.style.color = '#9D7BFF';
 
                 var batchPosts = [];
 
@@ -1436,8 +1443,8 @@
 
                     try {
                         hud.badge.textContent = 'DOWNLOADING';
-                        hud.badge.style.background = 'rgba(0,186,124,0.2)';
-                        hud.badge.style.color = '#00ba7c';
+                        hud.badge.style.background = 'rgba(62,224,165,0.2)';
+                        hud.badge.style.color = '#3EE0A5';
 
                         // 1. Find post container in DOM with progressive smooth scrolling if virtualized
                         postAnchor = await igFindAndScrollToPost(shortcode);
@@ -1457,10 +1464,10 @@
                         postAnchor.style.position = 'relative';
                         postAnchor.style.display = 'block';
                         postAnchor.style.transition = 'all 0.35s cubic-bezier(0.34, 1.56, 0.64, 1)';
-                        postAnchor.style.outline = '4px solid #e1306c';
+                        postAnchor.style.outline = '4px solid #9D7BFF';
                         postAnchor.style.outlineOffset = '3px';
                         postAnchor.style.borderRadius = '14px';
-                        postAnchor.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.4), 0 0 35px rgba(225, 48, 108, 0.95), 0 12px 30px rgba(0,0,0,0.7)';
+                        postAnchor.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.4), 0 0 35px rgba(157, 123, 255, 0.95), 0 12px 30px rgba(9,8,14,0.7)';
                         postAnchor.style.transform = 'scale(1.035)';
                         postAnchor.style.zIndex = '50';
 
@@ -1472,15 +1479,15 @@
                             'top: 10px',
                             'left: 10px',
                             'z-index: 100',
-                            'background: linear-gradient(135deg, #f09433, #dc2743, #bc1888)',
+                            'background: linear-gradient(135deg, #F3C677, #C99A9F, #9D7BFF)',
                             'color: #ffffff',
-                            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
                             'font-size: 11px',
                             'font-weight: 800',
                             'letter-spacing: 0.5px',
                             'padding: 6px 12px',
                             'border-radius: 999px',
-                            'box-shadow: 0 4px 16px rgba(0,0,0,0.6), 0 0 12px rgba(225,48,108,0.5)',
+                            'box-shadow: 0 4px 16px rgba(9,8,14,0.6), 0 0 12px rgba(157,123,255,0.5)',
                             'display: flex',
                             'align-items: center',
                             'gap: 7px',
@@ -1519,7 +1526,7 @@
                             targetBadge.innerHTML = 'SKIPPED: NO MEDIA';
                         }
                         if (postAnchor) {
-                            postAnchor.style.outline = '3px solid #eab308';
+                            postAnchor.style.outline = '3px solid #FFBE55';
                             await new Promise(function (r) { setTimeout(r, 400); });
                             postAnchor.style.outline = oldOutline;
                             postAnchor.style.outlineOffset = oldOutlineOffset;
@@ -1557,7 +1564,7 @@
                             targetBadge.innerHTML = 'SKIPPED: NO MATCHING ' + filter.toUpperCase();
                         }
                         if (postAnchor) {
-                            postAnchor.style.outline = '3px solid #eab308';
+                            postAnchor.style.outline = '3px solid #FFBE55';
                             await new Promise(function (r) { setTimeout(r, 400); });
                             postAnchor.style.outline = oldOutline;
                             postAnchor.style.outlineOffset = oldOutlineOffset;
@@ -1589,7 +1596,7 @@
                         }
                     }
 
-                    // Download each matching inner media item sequentially
+                    // Hand each matching media item to the download engine, one after another
                     for (var mIdx = 0; mIdx < toDownload.length; mIdx++) {
                         if (igIsStopped) break;
                         while (igIsPaused && !igIsStopped) {
@@ -1612,50 +1619,36 @@
 
                         // Update badge live on the targeted card
                         if (targetBadge) {
-                            targetBadge.innerHTML = '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#00ba7c;box-shadow:0 0 8px #00ba7c;"></span> ITEM ' + (mIdx + 1) + '/' + totalInner + ' [' + media.type.toUpperCase() + ']';
+                            targetBadge.innerHTML = '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#3EE0A5;box-shadow:0 0 8px #3EE0A5;"></span> ITEM ' + (mIdx + 1) + '/' + totalInner + ' [' + media.type.toUpperCase() + ']';
                         }
 
-                        igUpdateHudProgress(0, 0, 0, 0, filename, itemLabel);
-
-                        try {
-                            var dlResult = await igDownloadFileDirect(
-                                media.url,
-                                filename,
-                                folder,
-                                function (prog) {
-                                    igUpdateHudProgress(
-                                        prog.bytesReceived,
-                                        prog.totalBytes,
-                                        prog.speed,
-                                        prog.percent,
-                                        filename,
-                                        itemLabel
-                                    );
+                        await igPool.add(function (url, filename, label) {
+                            return async function () {
+                                // Named only when it really starts, so the card matches the progress bar.
+                                igLastLabel = label;
+                                try {
+                                    var dlResult = await igDownloadFileDirect(url, filename, folder, function (prog) { igProg.set(filename, prog); });
+                                    if (dlResult && dlResult.skipped) countSkipped++; else countDownloaded++;
+                                } catch (dlErr) {
+                                    console.error('[Kaivo IG] Download failed for ' + filename + ':', dlErr);
+                                    countSkipped++;
+                                } finally {
+                                    igProg.done(filename);
+                                    if (!igProg.count) igHideHudProgress();
+                                    updateCounts();
                                 }
-                            );
-
-                            if (dlResult && dlResult.skipped) {
-                                countSkipped++;
-                            } else {
-                                countDownloaded++;
-                            }
-                        } catch (dlErr) {
-                            console.error('[Kaivo IG] Download failed for ' + filename + ':', dlErr);
-                            countSkipped++;
-                        }
-
-                        updateCounts();
-                        await new Promise(function (r) { setTimeout(r, 200); });
+                            };
+                        }(media.url, filename, itemLabel));
                     }
 
                     // Restore post container with glowing green completion & badge
                     if (postAnchor) {
                         if (targetBadge) {
-                            targetBadge.style.background = 'linear-gradient(135deg, #00ba7c, #059669)';
-                            targetBadge.innerHTML = '✓ POST #' + countScanned + ' COMPLETE (' + totalInner + '/' + totalInner + ' SAVED)';
+                            targetBadge.style.background = 'linear-gradient(135deg, #3EE0A5, #059669)';
+                            targetBadge.innerHTML = 'Post #' + countScanned + ' · ' + totalInner + ' file' + (totalInner === 1 ? '' : 's') + ' downloading';
                         }
-                        postAnchor.style.outline = '4px solid #00ba7c';
-                        postAnchor.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.4), 0 0 35px rgba(0, 186, 124, 0.95), 0 12px 30px rgba(0,0,0,0.7)';
+                        postAnchor.style.outline = '4px solid #3EE0A5';
+                        postAnchor.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.4), 0 0 35px rgba(62, 224, 165, 0.95), 0 12px 30px rgba(9,8,14,0.7)';
                         await new Promise(function (r) { setTimeout(r, 450); });
 
                         if (targetBadge) targetBadge.remove();
@@ -1695,6 +1688,9 @@
                 }
             }
         }
+        // Scanning is done; wait for the files still downloading.
+        if (hud && (igPool.active || igPool.waiting)) hud.substatus.textContent = 'Finishing downloads… ' + (igPool.active + igPool.waiting) + ' file(s) left';
+        await igPool.drain();
     } catch (runErr) {
             console.error('[Kaivo IG] Profile download loop error:', runErr);
         } finally {
@@ -1703,8 +1699,8 @@
 
             if (hud) {
                 hud.badge.textContent = igIsStopped ? 'STOPPED' : 'COMPLETED';
-                hud.badge.style.background = igIsStopped ? 'rgba(239,68,68,0.2)' : 'rgba(0,186,124,0.2)';
-                hud.badge.style.color = igIsStopped ? '#f87171' : '#00ba7c';
+                hud.badge.style.background = igIsStopped ? 'rgba(255,107,139,0.2)' : 'rgba(62,224,165,0.2)';
+                hud.badge.style.color = igIsStopped ? '#FF8FA8' : '#3EE0A5';
                 hud.substatus.textContent = `Finished: ${countDownloaded} downloaded, ${countSkipped} skipped.`;
                 if (hud.btnPause) hud.btnPause.style.display = 'none';
                 if (hud.btnStop) {
@@ -1876,13 +1872,13 @@
             'align-items: center',
             'gap: 8px',
             'padding: 8px 18px',
-            'background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)',
+            'background: linear-gradient(45deg, #F3C677 0%, #E3B07E 25%, #C99A9F 50%, #B08AD8 75%, #9D7BFF 100%)',
             'color: #ffffff',
             'border-radius: 8px',
             'margin-top: 12px',
             'font-weight: 700',
             'font-size: 14px',
-            'box-shadow: 0 4px 14px rgba(220,39,67,0.35)',
+            'box-shadow: 0 4px 14px rgba(157,123,255,0.35)',
             'transition: transform 0.15s ease, box-shadow 0.15s ease',
             'user-select: none'
         ].join(';');
@@ -1896,11 +1892,11 @@
 
         btn.onmouseenter = function () {
             btn.style.transform = 'translateY(-1px)';
-            btn.style.boxShadow = '0 6px 18px rgba(220,39,67,0.5)';
+            btn.style.boxShadow = '0 6px 18px rgba(157,123,255,0.5)';
         };
         btn.onmouseleave = function () {
             btn.style.transform = 'translateY(0)';
-            btn.style.boxShadow = '0 4px 14px rgba(220,39,67,0.35)';
+            btn.style.boxShadow = '0 4px 14px rgba(157,123,255,0.35)';
         };
 
         btn.__igV3Bound = true;

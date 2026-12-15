@@ -112,7 +112,7 @@ internal object ScriptRuntime {
             };
           }
 
-          function kaivoFor(id, chromeObj, scriptName){
+          function kaivoFor(id, chromeObj, scriptName, parallel){
             var port = makePort(id, 'kaivo'), pending = {};
             port.onMessage.addListener(function(m){
               var p = m && m.rid && pending[m.rid]; if (!p) return;
@@ -128,13 +128,56 @@ internal object ScriptRuntime {
                 return call({ action: 'DOWNLOAD_FILE', url: abs, filename: name || abs.split('?')[0].split('/').pop() || 'file', folder: folder || '' }, onProgress);
               },
               downloadAll: async function(items, folder, onEach){
-                var ok = 0;
+                var ok = 0, done = 0, pool = K.pool();
                 for (var i = 0; i < items.length; i++) {
                   var it = typeof items[i] === 'string' ? { url: items[i] } : items[i];
-                  try { await K.download(it.url, it.name, folder); ok++; } catch(e) { console.warn('[Kaivo] failed', it.url, e); }
-                  if (onEach) try { onEach(i + 1, items.length, it); } catch(e) {}
+                  await pool.add(function(it){ return function(){
+                    return K.download(it.url, it.name, folder).then(function(){ ok++; }, function(e){ console.warn('[Kaivo] failed', it.url, e); })
+                      .then(function(){ done++; if (onEach) try { onEach(done, items.length, it); } catch(e) {} });
+                  }; }(it));
                 }
+                await pool.drain();
                 return ok;
+              },
+              /**
+               * Joins the progress of files downloading at the same time into one figure for a progress bar:
+               * `g.set(name, p)` on each update, `g.done(name)` when a file ends; `update(bytes, total, speed, percent, label)`.
+               */
+              progressGroup: function(update){
+                var files = {};
+                function emit(){
+                  var b = 0, t = 0, s = 0, names = Object.keys(files);
+                  names.forEach(function(k){ var p = files[k]; b += p.bytesReceived || 0; t += p.totalBytes || 0; s += p.speed || 0; });
+                  if (names.length) try { update(b, t, s, t > 0 ? b * 100 / t : 0, names.length > 1 ? names.length + ' files downloading' : names[0]); } catch(e) {}
+                }
+                return {
+                  set: function(name, p){ files[name] = p || {}; emit(); },
+                  done: function(name){ delete files[name]; emit(); },
+                  get count(){ return Object.keys(files).length; }
+                };
+              },
+              /** How many files a script hands the engine at once: one; the engine splits each file over many connections. */
+              parallel: parallel,
+              /**
+               * A download queue: `await pool.add(job)` waits for a free slot (one by default, so files go one after
+               * another) and `await pool.drain()` waits for the last one. Pass a limit for more at once.
+               */
+              pool: function(limit){
+                limit = Math.max(1, limit || parallel || 3);
+                var running = 0, waiting = [], all = [];
+                function next(){ while (waiting.length && running < limit) { running++; waiting.shift()(); } }
+                function drain(){ var n = all.length; return Promise.all(all).then(function(){ return all.length > n ? drain() : null; }); }
+                return {
+                  add: function(job){
+                    var started = new Promise(function(r){ waiting.push(r); next(); });
+                    all.push(started.then(function(){ return job(); }).catch(function(e){ console.warn('[Kaivo] job failed', e); })
+                      .then(function(){ running--; next(); }));
+                    return started;
+                  },
+                  drain: drain,
+                  get active(){ return running; },
+                  get waiting(){ return waiting.length; }
+                };
               },
               fetchText: function(url){ return call({ action: 'FETCH', url: new URL(url, location.href).href }); },
               toast: function(t){ try { B.extToast(String(t)); } catch(e) {} },
@@ -174,12 +217,12 @@ internal object ScriptRuntime {
     """.trimIndent()
 
     /** One script ready to run: its CSS, then all its JS files joined in one scope with its own `chrome` and `Kaivo`. */
-    fun injection(s: SiteScript, code: String, css: String, storage: String): String = buildString {
+    fun injection(s: SiteScript, code: String, css: String, storage: String, parallel: Int): String = buildString {
         append(HOST).append('\n')
         append("(function(){var H=window.__kaivoExtHost; if(!H||H.loaded[").append(JSONObject.quote(s.id)).append("]) return; H.loaded[").append(JSONObject.quote(s.id)).append("]=true;\n")
         append("H.style(").append(JSONObject.quote(s.id)).append(',').append(JSONObject.quote(css)).append(");\n")
         append("var __c=H.chromeFor(").append(JSONObject.quote(s.id)).append(',').append(JSONObject.quote(storage)).append(");\n")
-        append("var __k=H.kaivoFor(").append(JSONObject.quote(s.id)).append(",__c,").append(JSONObject.quote(s.name)).append(");\n")
+        append("var __k=H.kaivoFor(").append(JSONObject.quote(s.id)).append(",__c,").append(JSONObject.quote(s.name)).append(',').append(parallel).append(");\n")
         append("try{(function(chrome, browser, Kaivo){\n").append(code).append("\n})(__c, __c, __k);}catch(e){console.error('[Kaivo script] ").append(s.name.replace("'", "")).append("', e);}\n")
         append("})();")
     }

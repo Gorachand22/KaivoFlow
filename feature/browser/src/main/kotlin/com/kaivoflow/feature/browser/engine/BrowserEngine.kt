@@ -45,6 +45,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import java.io.ByteArrayInputStream
@@ -64,24 +65,49 @@ import javax.inject.Singleton
  */
 @Singleton
 class BrowserEngine @Inject constructor(
-    @ApplicationContext private val app: Context,
+    @ApplicationContext internal val app: Context,
     private val settingsStore: BrowserSettingsStore,
-    private val adBlock: AdBlockRepository,
+    internal val adBlock: AdBlockRepository,
 ) {
-    private val main = Handler(Looper.getMainLooper())
+    internal val main = Handler(Looper.getMainLooper())
+    /** 🦅 Hawk: records what streaming players play. */
+    val hawk = Hawk(
+        app,
+        onSaved = { tabId, file, title, pageUrl -> main.post { listener?.onHawkSaved(tabId, file, title, pageUrl) } },
+        onDirect = { tabId, url, title, pageUrl -> main.post { listener?.onHawkDirect(tabId, url, title, pageUrl) } },
+    )
+    /** The last link the person tapped in each tab, and whether it was a page-covering overlay. */
+    private val lastTaps = ConcurrentHashMap<String, Triple<String, Boolean, Long>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val views = LinkedHashMap<String, WebView>()
+    internal val views = LinkedHashMap<String, WebView>()
     private val wrappers = HashMap<String, MutableContextWrapper>()
-    private val tabsById = HashMap<String, BrowserTab>()
-    private val scripts = HashMap<String, MutableList<ScriptHandler>>()
+    internal val tabsById = HashMap<String, BrowserTab>()
+    internal val scripts = HashMap<String, MutableList<ScriptHandler>>()
+
+    // Shields: each site's document-start code per WebView, built page code per site, and the session's farbling seed.
+    internal val shieldScripts = HashMap<String, LinkedHashMap<String, ShieldHandle>>()
+    internal val shieldLate = ConcurrentHashMap<String, String>()
+    internal val shieldCache = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 48
+    }
+    internal val sessionSeed: Int = java.security.SecureRandom().nextInt()
+    /** The site each tab's page is on (set when a page starts), and every host seen per site, for "Forget me". */
+    internal val siteOfTab = ConcurrentHashMap<String, String>()
+    /** HTTPS upgrade: tab → (host, the http address it was opened as) while the upgraded page loads; hosts with no https. */
+    internal val httpsUpgrades = ConcurrentHashMap<String, Pair<String, String>>()
+    internal val httpFailed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Sites the person chose to open in a normal tab despite Request-OTR (this session). */
+    internal val otrAllowed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile internal var appliedProxy: String? = null
+    internal val seenHosts = ConcurrentHashMap<String, MutableSet<String>>()
 
     /** Read from the network thread, so kept as thread-safe snapshots. */
-    private val pageHosts = ConcurrentHashMap<String, String>()
+    internal val pageHosts = ConcurrentHashMap<String, String>()
     private val maskOff: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val popups = ConcurrentHashMap<String, String>()
-    private val lastTouch = ConcurrentHashMap<String, Pair<Float, Float>>()
-    @Volatile private var settings: BrowserSettings = settingsStore.settings.value
+    internal val lastTouch = ConcurrentHashMap<String, Pair<Float, Float>>()
+    @Volatile internal var settings: BrowserSettings = settingsStore.settings.value
     @Volatile private var customExtensions: CustomExtensions = CustomExtensions.parse(settings.customCaptureExtensions)
     @Volatile var darkTheme: Boolean = true
 
@@ -100,9 +126,9 @@ class BrowserEngine @Inject constructor(
 
     /** Private tabs use their own WebView profile (cookies, storage, cache) when the WebView supports it. */
     private val profilesSupported: Boolean by lazy { runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false) }
-    private val appliedSite = ConcurrentHashMap<String, String>()
+    internal val appliedSite = ConcurrentHashMap<String, String>()
     /** User agent chosen in the developer tools for one tab (until it is closed). */
-    private val uaOverride = ConcurrentHashMap<String, String>()
+    internal val uaOverride = ConcurrentHashMap<String, String>()
 
     fun setUserAgent(tabId: String, ua: String?) {
         if (ua == null) uaOverride.remove(tabId) else uaOverride[tabId] = ua
@@ -123,9 +149,14 @@ class BrowserEngine @Inject constructor(
             val old = settings
             settings = s
             customExtensions = CustomExtensions.parse(s.customCaptureExtensions)
+            if (shieldsKey(old) != shieldsKey(s)) invalidateShields()
+            applyProxy(s)
             if (old != s) views.forEach { (id, view) -> tabsById[id]?.let { configure(view, it, s) } }
         }.launchIn(scope)
     }
+
+    private fun shieldsKey(s: BrowserSettings) = listOf(s.siteRules, s.adBlockWhitelist, s.blockAds, s.cosmeticFiltering, s.fingerprintProtection,
+        s.fingerprintAllowed, s.enableCookies, s.blockThirdPartyCookies, s.adBlockLevel, s.deAmp).hashCode()
 
     fun attach(activity: Activity) {
         this.activity = activity
@@ -144,7 +175,7 @@ class BrowserEngine @Inject constructor(
      * A small picture of what the tab shows right now, for the tab switcher (null when its page is not laid out,
      * e.g. a tab never shown since the app started).
      */
-    fun thumbnail(tabId: String, scale: Float = 0.33f): Bitmap? {
+    fun thumbnail(tabId: String, scale: Float = 0.25f): Bitmap? {
         val v = views[tabId] ?: return null
         if (v.width <= 0 || v.height <= 0 || !v.isAttachedToWindow) return null
         return runCatching {
@@ -163,17 +194,106 @@ class BrowserEngine @Inject constructor(
     /** Moves a tab's WebView to another host context (the floating window), or back to the app with null. */
     fun rehome(tabId: String, context: Context?) { wrappers[tabId]?.baseContext = context ?: activity ?: app }
 
-    /** The tab's WebView, created (and its URL loaded) on first use. */
+    private val _viewEpoch = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Goes up whenever a tab's WebView is replaced (a crashed page made again), so the screen attaches the new one. */
+    val viewEpoch: kotlinx.coroutines.flow.StateFlow<Int> = _viewEpoch
+
+    /** The tab's WebView, created (and its URL loaded) on first use, or woken from sleep with its history. */
     fun obtain(tab: BrowserTab): WebView {
         tabsById[tab.id] = tab
-        views[tab.id]?.let { return it }
+        views[tab.id]?.let { v ->
+            // Most recently used last: the tabs at the front are the first to sleep.
+            views.remove(tab.id); views[tab.id] = v
+            return v
+        }
         val wrapper = MutableContextWrapper(activity ?: app)
         val view = createWebView(wrapper, tab)
         wrappers[tab.id] = wrapper
         views[tab.id] = view
-        if (!UrlResolver.isInternal(tab.url)) load(tab.id, tab.url)
+        _viewEpoch.value++
+        val state = asleep.remove(tab.id)
+        val restored = state != null && runCatching {
+            val url = pageUrls[tab.id]?.toString()?.takeIf { it.startsWith("http") } ?: tab.url
+            tabsById[tab.id]?.let { applySite(view, it, UrlResolver.hostOf(url)) }
+            pageHosts[tab.id] = UrlResolver.hostOf(url).orEmpty()
+            view.restoreState(state) != null
+        }.getOrDefault(false)
+        if (!restored && !UrlResolver.isInternal(tab.url)) load(tab.id, tab.url)
+        trim(keep = tab.id)
+        publishMemory()
         return view
     }
+
+    // region Memory: every open page is a whole web renderer (tens of MB). Only the tabs used last stay alive; the
+    // rest sleep with their back/forward history saved and wake on their next use, like a desktop browser.
+
+    /** Tabs put to sleep: their saved navigation state. */
+    private val asleep = HashMap<String, android.os.Bundle>()
+    /** Tabs that must not sleep (the floating window's, one Hawk records). Set by the view model. */
+    @Volatile var keepAwake: (String) -> Boolean = { false }
+
+    /** How many pages may stay alive: by the phone's memory. */
+    private val liveLimit: Int by lazy {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val gb = mi.totalMem / (1L shl 30)
+        when { am.isLowRamDevice -> 2; gb >= 7 -> 8; gb >= 5 -> 6; gb >= 3 -> 4; else -> 3 }
+    }
+
+    data class MemoryUse(val live: Int, val sleeping: Int, val limit: Int)
+    private val _memory = kotlinx.coroutines.flow.MutableStateFlow(MemoryUse(0, 0, 0))
+    val memory: kotlinx.coroutines.flow.StateFlow<MemoryUse> = _memory
+    private val _liveIds = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    /** Tabs whose page is in memory now; any other tab loads its page again when opened. */
+    val liveIds: kotlinx.coroutines.flow.StateFlow<Set<String>> = _liveIds
+    private fun publishMemory() { _memory.value = MemoryUse(views.size, asleep.size, liveLimit); _liveIds.value = views.keys.toSet() }
+
+    /** Puts the least recently used tabs to sleep until at most [limit] pages are alive. */
+    fun trim(keep: String? = null, limit: Int = liveLimit) {
+        if (views.size <= limit) return
+        for (id in views.keys.toList()) {
+            if (views.size <= limit) break
+            if (id != keep) hibernate(id)
+        }
+        publishMemory()
+    }
+
+    /** Frees every page not on screen now ("Free up memory"). Returns how many went to sleep. */
+    fun sleepAll(): Int { val before = views.size; trim(limit = 1); trim(limit = 0); publishMemory(); return before - views.size }
+
+    fun isAsleep(tabId: String) = tabId in asleep
+
+    private fun hibernate(tabId: String): Boolean {
+        val view = views[tabId] ?: return false
+        val tab = tabsById[tabId] ?: return false
+        // Never: the page on screen, private tabs (their cookies go when the last one closes), playing media,
+        // the floating window's tab, a tab being recorded.
+        if (tab.incognito || view.isAttachedToWindow || tabId == mediaTab || keepAwake(tabId)) return false
+        val state = android.os.Bundle()
+        if (runCatching { view.saveState(state) }.getOrNull() == null) return false
+        asleep[tabId] = state
+        views.remove(tabId)
+        wrappers.remove(tabId)
+        scripts.remove(tabId)
+        clearShields(tabId)
+        appliedSite.remove(tabId)
+        loadingNow.remove(tabId)
+        runCatching { view.stopLoading(); view.webChromeClient = null; view.destroy() }
+        return true
+    }
+
+    init {
+        // The system is short of memory: sleep everything but the page on screen.
+        app.registerComponentCallbacks(object : android.content.ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) main.post { trim(limit = 1) }
+            }
+            override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { main.post { trim(limit = 1) } }
+        })
+    }
+
+    // endregion
 
     /** Updates what the engine knows about a tab (desktop mode, incognito) and re-applies settings when needed. */
     fun updateTab(tab: BrowserTab) {
@@ -188,8 +308,11 @@ class BrowserEngine @Inject constructor(
 
     fun load(tabId: String, url: String) {
         val view = views[tabId] ?: return
+        @Suppress("NAME_SHADOWING") val url = shieldRewrite(tabId, url, redirect = false) ?: url
+        if (holdForOtr(tabId, url)) return
         pageHosts[tabId] = UrlResolver.hostOf(url).orEmpty()
         tabsById[tabId]?.let { applySite(view, it, UrlResolver.hostOf(url)) }
+        ensureShields(tabId, UrlResolver.hostOf(url), mainFrame = true)
         val headers = buildMap {
             if (settings.doNotTrack) { put("DNT", "1"); put("Sec-GPC", "1") }
             if (settings.saveData) put("Save-Data", "on")
@@ -198,8 +321,13 @@ class BrowserEngine @Inject constructor(
     }
 
     fun destroy(tabId: String) {
-        val view = views.remove(tabId) ?: return
+        asleep.remove(tabId)
+        val view = views.remove(tabId) ?: run { tabsById.remove(tabId); pageUrls.remove(tabId); pageHosts.remove(tabId); publishMemory(); return }
+        main.post { publishMemory() }
         val tab = tabsById.remove(tabId)
+        clearShields(tabId)
+        httpsUpgrades.remove(tabId)
+        leftSite(tabId, siteOfTab.remove(tabId), null, tab?.incognito == true)
         appliedSite.remove(tabId)
         uaOverride.remove(tabId)
         loadingNow.remove(tabId)
@@ -234,11 +362,11 @@ class BrowserEngine @Inject constructor(
     }
 
     /** The cookie store a tab uses: the private profile's for isolated private tabs. */
-    private fun cookieManagerFor(incognito: Boolean): CookieManager =
+    internal fun cookieManagerFor(incognito: Boolean): CookieManager =
         if (incognito && usesPrivateProfile()) runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(PRIVATE_PROFILE).cookieManager }.getOrNull() ?: CookieManager.getInstance()
         else CookieManager.getInstance()
 
-    private fun usesPrivateProfile() = profilesSupported && settings.isolatePrivateTabs
+    internal fun usesPrivateProfile() = profilesSupported && settings.isolatePrivateTabs
 
     /** True when private tabs really have their own cookie jar on this phone. */
     val privateTabsIsolated: Boolean get() = usesPrivateProfile()
@@ -333,6 +461,7 @@ class BrowserEngine @Inject constructor(
         view.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         configure(view, tab, settings)
         view.addJavascriptInterface(Bridge(tab.id), SnifferScript.BRIDGE)
+        hawk.attach(view) { tab.id }
         view.webViewClient = Client(tab.id)
         view.webChromeClient = Chrome(tab.id)
         view.setDownloadListener { url, ua, cd, mime, length ->
@@ -344,170 +473,41 @@ class BrowserEngine @Inject constructor(
         // Remember where the finger went down, so a long press can ask the page what is under it.
         view.setOnTouchListener { _, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) lastTouch[tab.id] = event.x to event.y
-            false
+            if (tab.id !in picking) return@setOnTouchListener false
+            // Element picker: the next tap chooses an element to hide; the page never sees it.
+            if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                picking -= tab.id
+                @Suppress("DEPRECATION")
+                val scale = view.scale.takeIf { it > 0 } ?: view.resources.displayMetrics.density
+                view.evaluateJavascript(PageScripts.hitTest(event.x / scale, event.y / scale)) { raw ->
+                    val hit = parseHit(raw, view.url)
+                    if (hit.chain.isNotEmpty()) listener?.onElementPicked(tab.id, hit) else listener?.onScriptToast(tab.id, "Nothing to hide there")
+                }
+            }
+            true
         }
         view.setOnLongClickListener { longPress(tab.id, view) }
         return view
     }
 
-    private fun configure(view: WebView, tab: BrowserTab, s: BrowserSettings) {
-        val ws = view.settings
-        ws.javaScriptEnabled = s.javaScript
-        ws.domStorageEnabled = true
-        @Suppress("DEPRECATION")
-        ws.databaseEnabled = true
-        ws.loadsImagesAutomatically = !s.blockImages
-        ws.blockNetworkImage = s.blockImages
-        ws.setSupportMultipleWindows(true)
-        ws.javaScriptCanOpenWindowsAutomatically = s.blockPopups != com.kaivoflow.core.browser.PopupPolicy.Block
-        ws.useWideViewPort = s.wideViewport
-        ws.loadWithOverviewMode = s.overviewMode
-        ws.setSupportZoom(true)
-        ws.builtInZoomControls = true
-        ws.displayZoomControls = false
-        ws.textZoom = s.textZoom
-        ws.mediaPlaybackRequiresUserGesture = !s.autoplayMedia
-        // Needed for saved pages (file://.../browser/saved/); other file URLs are refused in shouldOverrideUrlLoading.
-        ws.allowFileAccess = true
-        ws.allowContentAccess = true
-        ws.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        ws.defaultTextEncodingName = s.textEncoding
-        ws.cacheMode = if (tab.incognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-        ws.safeBrowsingEnabled = s.safeBrowsing
-        ws.userAgentString = UserAgents.forTab(s, tab.desktopMode, defaultUserAgent())
+    internal var cachedUa: String? = null
 
-        val cookies = cookieManagerFor(tab.incognito)
-        val accept = if (tab.incognito) s.enableCookies && (s.incognitoCookies || usesPrivateProfile()) else s.enableCookies
-        cookies.setAcceptCookie(accept)
-        cookies.setAcceptThirdPartyCookies(view, accept && !s.blockThirdPartyCookies)
-        WebView.setWebContentsDebuggingEnabled(s.webViewDebugging)
+    /** Tabs waiting for a tap that picks an element to hide. */
+    private val picking: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            val dark = when (s.darkPages) { DarkPages.Always -> true; DarkPages.Never -> false; DarkPages.FollowApp -> darkTheme }
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, dark)
-        }
-        // Sites that refuse sign-in inside apps look for the "Android WebView" brand in the client hints; send the
-        // brands Chrome sends (with the WebView's own Chromium version).
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) runCatching {
-            val major = Regex("""Chrome/(\d+)""").find(defaultUserAgent())?.groupValues?.get(1) ?: "126"
-            val full = Regex("""Chrome/([\d.]+)""").find(defaultUserAgent())?.groupValues?.get(1) ?: "$major.0.0.0"
-            fun brand(name: String, v: String) = androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(name).setMajorVersion(v).setFullVersion(if (v == major) full else "$v.0.0.0").build()
-            val current = WebSettingsCompat.getUserAgentMetadata(ws)
-            WebSettingsCompat.setUserAgentMetadata(ws, androidx.webkit.UserAgentMetadata.Builder(current)
-                .setBrandVersionList(listOf(brand("Chromium", major), brand("Google Chrome", major), brand("Not/A)Brand", "99")))
-                .setFullVersion(full)
-                .build())
-        }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(ws, if (s.removeIdentifyingHeaders) emptySet() else setOf("*"))
-        }
-        installScripts(view, tab.id, s)
-        appliedSite.remove(tab.id)
-        applySite(view, tab, pageHosts[tab.id]?.takeIf { it.isNotEmpty() } ?: UrlResolver.hostOf(view.url))
-    }
+    /** Element picker: the next tap on [tabId]'s page chooses something to hide (instead of clicking it). */
+    fun startElementPicker(tabId: String) { picking += tabId }
+    fun cancelElementPicker(tabId: String) { picking -= tabId }
 
-    /**
-     * Per-site settings (JavaScript, images, zoom, desktop mode, dark pages, autoplay) for the site the tab is on.
-     * Returns true when something that only takes effect on the next load (JavaScript, user agent) changed.
-     */
-    private fun applySite(view: WebView, tab: BrowserTab, host: String?): Boolean {
-        val s = settings
-        val e = SiteRules.effective(s, host)
-        val key = "${uaOverride[tab.id]}|$host|${e.javaScript}|${e.desktopMode}|${e.blockImages}|${e.textZoom}|${e.darkPages}|${e.autoplay}|${tab.desktopMode}|$darkTheme"
-        if (appliedSite[tab.id] == key) return false
-        appliedSite[tab.id] = key
-        val ws = view.settings
-        val ua = uaOverride[tab.id] ?: UserAgents.forTab(s, e.desktopMode ?: tab.desktopMode, defaultUserAgent())
-        val needsReload = ws.javaScriptEnabled != e.javaScript || ws.userAgentString != ua
-        ws.javaScriptEnabled = e.javaScript
-        ws.userAgentString = ua
-        ws.loadsImagesAutomatically = !e.blockImages
-        ws.blockNetworkImage = e.blockImages
-        ws.textZoom = e.textZoom
-        ws.mediaPlaybackRequiresUserGesture = !e.autoplay
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, when (e.darkPages) { DarkPages.Always -> true; DarkPages.Never -> false; DarkPages.FollowApp -> darkTheme })
-        }
-        return needsReload
-    }
-
-    /** Re-applies per-site settings to a tab after the person changed its site's rule. */
-    fun refreshSite(tabId: String, reload: Boolean) {
-        val view = views[tabId] ?: return
-        val tab = tabsById[tabId] ?: return
-        appliedSite.remove(tabId)
-        val changed = applySite(view, tab, UrlResolver.hostOf(view.url))
-        if (reload || changed) view.reload()
-    }
-
-    private fun installScripts(view: WebView, tabId: String, s: BrowserSettings) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        scripts.remove(tabId)?.forEach { runCatching { it.remove() } }
-        val handlers = mutableListOf<ScriptHandler>()
-        val all = setOf("*")
-        handlers += WebViewCompat.addDocumentStartJavaScript(view, PageScripts.BOOTSTRAP, all)
-        if (s.captureMedia) handlers += WebViewCompat.addDocumentStartJavaScript(view, SnifferScript.SOURCE, all)
-        val startScripts = s.userScripts.filter { it.enabled && it.runAtStart }
-        if (startScripts.isNotEmpty()) handlers += WebViewCompat.addDocumentStartJavaScript(view, UserScriptRunner.documentStart(startScripts), all)
-        if (s.preventWebRtcLeak) handlers += WebViewCompat.addDocumentStartJavaScript(view, SnifferScript.BLOCK_WEBRTC, all)
-        if (s.savePasswords || s.autofillPasswords) handlers += WebViewCompat.addDocumentStartJavaScript(view, PrivacyScripts.LOGIN_WATCH, all)
-        if (s.fingerprintProtection) handlers += WebViewCompat.addDocumentStartJavaScript(view, PrivacyScripts.ANTI_FINGERPRINT, all)
-        if (s.backgroundPlay) handlers += WebViewCompat.addDocumentStartJavaScript(view, PrivacyScripts.KEEP_VISIBLE, all)
-        scripts[tabId] = handlers
-    }
-
-    private var cachedUa: String? = null
-    private fun defaultUserAgent(): String = cachedUa ?: runCatching { WebSettings.getDefaultUserAgent(app) }.getOrDefault("").also { cachedUa = it }
-
-    private fun longPress(tabId: String, view: WebView): Boolean {
-        val hit = view.hitTestResult
-        val type = hit.type
-        if (type == WebView.HitTestResult.EDIT_TEXT_TYPE) return false
-        val extra = hit.extra
-        val (x, y) = lastTouch[tabId] ?: (view.width / 2f to view.height / 2f)
-        @Suppress("DEPRECATION")
-        val scale = view.scale.takeIf { it > 0 } ?: view.resources.displayMetrics.density
-        // Ask the page what is under the finger: links, images, videos and background images the WebView
-        // hit test misses, plus a selector for "Hide element".
-        view.evaluateJavascript(PageScripts.hitTest(x / scale, y / scale)) { raw ->
-            val info = parseHit(raw, view.url)
-            val merged = when (type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> info.copy(linkUrl = info.linkUrl ?: extra)
-                WebView.HitTestResult.IMAGE_TYPE -> info.copy(imageUrl = info.imageUrl ?: extra)
-                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> info.copy(imageUrl = info.imageUrl ?: extra)
-                else -> info
-            }
-            // On plain text the WebView's own selection wins; the sheet only opens for links, images and media.
-            val media = merged.linkUrl != null || merged.imageUrl != null || merged.videoUrl != null || merged.hasVideo || merged.masked
-            if (media || type != WebView.HitTestResult.UNKNOWN_TYPE) listener?.onLongPress(tabId, merged)
-        }
-        // Text keeps its normal selection behaviour; everything else is handled by our sheet.
-        return type != WebView.HitTestResult.UNKNOWN_TYPE
-    }
-
-    private fun parseHit(raw: String?, pageUrl: String?): HitInfo {
-        val json = runCatching {
-            val unquoted = if (raw != null && raw.startsWith("\"")) org.json.JSONTokener(raw).nextValue() as String else raw
-            org.json.JSONObject(unquoted ?: "{}")
-        }.getOrNull() ?: return HitInfo(null, null, null, pageUrl)
-        val chain = json.optJSONArray("chain")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> HitElement(o.optString("sel"), o.optString("tag"), o.optInt("w"), o.optInt("h")) } }
-        }.orEmpty()
-        fun str(k: String) = json.optString(k).takeIf { it.isNotBlank() && it != "null" }
-        return HitInfo(
-            linkUrl = str("link")?.takeIf { it.startsWith("http") || it.startsWith("mailto") || it.startsWith("tel") },
-            imageUrl = str("img")?.takeIf { it.startsWith("http") || it.startsWith("data:") },
-            linkText = str("text"),
-            pageUrl = pageUrl,
-            videoUrl = str("video")?.takeIf { it.startsWith("http") || it.startsWith("blob:") },
-            hasVideo = json.optBoolean("hasVideo"),
-            masked = json.optBoolean("masked"),
-            chain = chain,
-        )
-    }
     // endregion
 
     private inner class Bridge(private val tabId: String) {
+        /** The link under the person's tap ("" for none) and whether it covered most of the screen (an ad overlay). */
+        @JavascriptInterface
+        fun onTap(href: String?, overlay: Boolean) {
+            lastTaps[tabId] = Triple(href.orEmpty(), overlay, System.currentTimeMillis())
+        }
+
         @JavascriptInterface
         fun onMedia(url: String?, tag: String?, title: String?) {
             if (url.isNullOrBlank() || url.length > MediaSniffer.URL_LENGTH_MAX) return
@@ -541,6 +541,18 @@ class BrowserEngine @Inject constructor(
 
         @JavascriptInterface
         fun extStorageSet(scriptId: String?, json: String?) { if (!scriptId.isNullOrBlank() && json != null) siteScripts?.onStorage(scriptId, json) }
+
+        /** YouTube extras (SponsorBlock segments, dislike counts): fetched by the app, answered into the page. */
+        @JavascriptInterface
+        fun ytData(kind: String?, videoId: String?) {
+            if (kind == null || videoId == null) return
+            main.post {
+                val view = views[tabId] ?: return@post
+                if (!MediaScripts.isYouTube(android.net.Uri.parse(view.url ?: "").host)) return@post
+                val cats = settings.sponsorCategories
+                scope.launch(Dispatchers.IO) { MediaScripts.answer(view, kind, videoId, cats) { main.post(it) } }
+            }
+        }
 
         @JavascriptInterface
         fun extToast(text: String?) { if (!text.isNullOrBlank()) main.post { listener?.onScriptToast(tabId, text.take(300)) } }
@@ -621,10 +633,18 @@ class BrowserEngine @Inject constructor(
             val scheme = request.url.scheme?.lowercase()
             if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") {
                 if (request.isForMainFrame && (scheme == "http" || scheme == "https") && blockAdNavigation(tabId, url, request.hasGesture())) return true
+                if (request.isForMainFrame && (scheme == "http" || scheme == "https") && !request.isRedirect && isJump(tabId, url, request.hasGesture())) return true
                 if (request.isForMainFrame) {
                     val host = UrlResolver.hostOf(url)
+                    // Shields: bounce links, AMP copies, plain http and tracking parameters are fixed before the page opens.
+                    if ((scheme == "http" || scheme == "https") && request.method.equals("GET", true)) {
+                        val clean = shieldRewrite(tabId, url, request.isRedirect)
+                        if (clean != null && clean != url) { view.loadUrl(clean); return true }
+                        if (!request.isRedirect && holdForOtr(tabId, url)) return true
+                    }
                     pageHosts[tabId] = host.orEmpty()
                     pageUrls[tabId] = url
+                    ensureShields(tabId, host, mainFrame = true)
                     // Moving to a site with different JavaScript or desktop settings: restart the load with them.
                     val tab = tabsById[tabId]
                     if (tab != null && (scheme == "http" || scheme == "https") && !request.isRedirect && applySite(view, tab, host)) {
@@ -635,8 +655,8 @@ class BrowserEngine @Inject constructor(
                 return false
             }
             if (scheme == "file") {
-                // Only saved pages may be opened from disk.
-                return !url.contains("/browser/saved/")
+                // Only saved pages (and Read later's offline copies) may be opened from disk.
+                return !(url.contains("/browser/saved/") || url.contains("/browser/readlater/"))
             }
             // Sites (Reddit, X, Instagram…) push people into their apps without a tap: stay in the browser. If the
             // app link carries a web fallback, open that here instead.
@@ -672,15 +692,31 @@ class BrowserEngine @Inject constructor(
             if (request.isForMainFrame) {
                 pageHosts[tabId] = UrlResolver.hostOf(url).orEmpty()
                 pageUrls[tabId] = url
+                // Typed addresses and server redirects skip shouldOverrideUrlLoading: register the site's Shields here
+                // (the page's response is still on its way, so this lands before its document starts).
+                UrlResolver.hostOf(url)?.let { h -> main.post { ensureShields(tabId, h, mainFrame = true) } }
                 DevLog.addRequest(tabId, url, request.method, accept, true, false)
+                // A playlist opened as the page itself (WebView plays .m3u8 directly) is the stream to offer.
+                if (s.captureMedia && MediaSniffer.kindOf(url) == com.kaivoflow.core.browser.MediaKind.Stream) {
+                    main.post { listener?.onMediaFound(tabId, url, null, null) }
+                }
                 return null
             }
+            // A frame from another site gets that site's Shields code too.
+            if (accept != null && accept.startsWith("text/html")) request.url.host?.let { h -> if (h != pageHosts[tabId]) main.post { ensureShields(tabId, h, mainFrame = false) } }
             if (s.blockAds && !isSignInPage(pageUrls[tabId])) {
                 val page = pageHosts[tabId]
-                if (adBlock.current.shouldBlock(url, page, s.adBlockWhitelist, com.kaivoflow.core.browser.ResourceType.guess(url, accept))) {
-                    DevLog.addRequest(tabId, url, request.method, accept, false, true)
-                    main.post { listener?.onBlocked(tabId) }
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                val aggressive = SiteRules.effective(s, page).adLevel == com.kaivoflow.core.browser.AdBlockLevel.Aggressive
+                when (val v = adBlock.current.check(url, page, s.adBlockWhitelist, com.kaivoflow.core.browser.ResourceType.guess(url, accept), aggressive)) {
+                    com.kaivoflow.core.browser.BlockVerdict.Allow -> Unit
+                    else -> {
+                        DevLog.addRequest(tabId, url, request.method, accept, false, true)
+                        main.post { listener?.onBlocked(tabId, url) }
+                        // A stand-in (empty script, 1×1 image, silent video…) keeps pages that wait for the ad from hanging.
+                        val stand = (v as? com.kaivoflow.core.browser.BlockVerdict.Redirect)?.let { adBlock.resources.redirect(it.resource) }
+                        return if (stand != null) WebResourceResponse(stand.mime, "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(stand.bytes))
+                        else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
                 }
             }
             DevLog.addRequest(tabId, url, request.method, accept, false, false)
@@ -694,16 +730,25 @@ class BrowserEngine @Inject constructor(
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            hawk.onPageStarted(tabId)
             // A pop-up's first address does not always pass shouldOverrideUrlLoading; check it here too.
             if (popups.containsKey(tabId) && url.startsWith("http") && blockAdNavigation(tabId, url, hasGesture = false)) {
                 view.stopLoading()
                 return
             }
             if (url.startsWith("http")) popups.remove(tabId)
-            pageHosts[tabId] = UrlResolver.hostOf(url).orEmpty()
+            val host = UrlResolver.hostOf(url)
+            val incognito = tabsById[tabId]?.incognito == true
+            if (url.startsWith("http")) {
+                leftSite(tabId, siteOfTab[tabId], host, incognito)
+                host?.let { h -> siteOfTab[tabId] = h; seenHosts.getOrPut(AdBlocker.baseDomain(h)) { ConcurrentHashMap.newKeySet() } += h }
+                runLateShields(tabId, view, host)
+                if (SiteRules.effective(settings, host).cookies == com.kaivoflow.core.browser.CookiePolicy.BlockAll) purgeCookies(incognito, url)
+            }
+            pageHosts[tabId] = host.orEmpty()
             pageUrls[tabId] = url
             loadingNow[tabId] = true
-            tabsById[tabId]?.let { applySite(view, it, UrlResolver.hostOf(url)) }
+            tabsById[tabId]?.let { applySite(view, it, host) }
             listener?.onPageStarted(tabId, url)
         }
 
@@ -717,11 +762,13 @@ class BrowserEngine @Inject constructor(
             if (s.forceTextSelection) view.evaluateJavascript(SnifferScript.FORCE_SELECT, null)
             loadingNow[tabId] = false
             pageUrls[tabId] = url
+            httpsSettled(tabId, url)
+            // "Block all cookies": whatever the server set while the page loaded goes too.
+            if (url.startsWith("http") && SiteRules.effective(s, UrlResolver.hostOf(url)).cookies == com.kaivoflow.core.browser.CookiePolicy.BlockAll) {
+                purgeCookies(tabsById[tabId]?.incognito == true, url)
+            }
             // Site scripts for this address (and the recorder while recording in this tab).
             siteScripts?.injectionsFor(tabId, url)?.forEach { view.evaluateJavascript(it, null) }
-            s.userScripts.filter { !it.runAtStart && it.appliesTo(url) }.forEach { script ->
-                view.evaluateJavascript(UserScriptRunner.wrap(script), null)
-            }
             listener?.onPageFinished(tabId, url, view.title)
             listener?.onUrlChanged(tabId, url, view.canGoBack(), view.canGoForward())
         }
@@ -732,17 +779,21 @@ class BrowserEngine @Inject constructor(
 
         @SuppressLint("WebViewClientOnReceivedSslError")
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            if (httpsFallback(tabId, view, error.url)) { handler.cancel(); return }
             if (settings.ignoreSslErrors) handler.proceed() else listener?.onSslError(tabId, handler, error) ?: handler.cancel()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
             val code = error.errorCode
+            if (request.isForMainFrame && code != ERROR_HOST_LOOKUP && httpsFallback(tabId, view, request.url.toString())) return
             val host = request.url.host ?: return
             if (!settings.unblockWithSecureDns || SecureDns.isBlocked(host)) return
             if (code != ERROR_TIMEOUT && code != ERROR_CONNECT && code != ERROR_HOST_LOOKUP) return
             // A page or frame timed out: if the ISP's DNS is lying about it, load it again through encrypted DNS.
             Thread {
                 if (SecureDns.recheckAfterFailure(host)) main.post {
+                    // The tab may have been closed or put to sleep meanwhile: its old WebView is gone.
+                    if (views[tabId] !== view) return@post
                     if (request.isForMainFrame) view.reload() else view.evaluateJavascript(SecureDns.reloadFramesJs(host), null)
                     listener?.onScriptToast(tabId, "$host is blocked by your network — opened through secure DNS")
                 }
@@ -767,6 +818,15 @@ class BrowserEngine @Inject constructor(
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) { if (icon != null) listener?.onFavicon(tabId, icon) }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            when (listener?.popupDecision(tabId, isUserGesture)) {
+                PopupDecision.Ask, PopupDecision.Block -> {
+                    val ask = listener?.popupDecision(tabId, isUserGesture) == PopupDecision.Ask
+                    // Learn where the pop-up wants to go without showing it, then ask (or report the block).
+                    catchPopupTarget(resultMsg) { url -> listener?.onPopupTarget(tabId, url, jump = false, ask = ask) }
+                    return true
+                }
+                else -> Unit
+            }
             val newId = listener?.onNewWindow(tabId, isUserGesture) ?: return false
             val tab = tabsById[newId] ?: return false
             val child = obtain(tab)
@@ -819,6 +879,53 @@ class BrowserEngine @Inject constructor(
         return blocked
     }
 
+    /**
+     * A page moving itself to another site: by script (no tap), or through a tap on a page-covering overlay, or on
+     * something that was not the link it lands on. Asked about or blocked per the pop-up setting.
+     */
+    private fun isJump(tabId: String, url: String, hasGesture: Boolean): Boolean {
+        val from = pageHosts[tabId]?.takeIf { it.isNotBlank() } ?: return false
+        val to = UrlResolver.hostOf(url) ?: return false
+        if (sameSite(from, to)) return false
+        val tap = lastTaps[tabId]?.takeIf { System.currentTimeMillis() - it.third < 4_000 }
+        val tappedLink = hasGesture && tap != null && !tap.second && tap.first.isNotEmpty() && UrlResolver.hostOf(tap.first)?.let { sameSite(it, to) } == true
+        val decision = listener?.jumpDecision(tabId, url, hasGesture, tappedLink) ?: PopupDecision.Open
+        if (decision == PopupDecision.Open) return false
+        lastTaps.remove(tabId)
+        main.post { listener?.onPopupTarget(tabId, url, jump = true, ask = decision == PopupDecision.Ask) }
+        return true
+    }
+
+    private fun sameSite(a: String, b: String): Boolean {
+        fun base(h: String): String {
+            val p = h.removePrefix("www.").split('.')
+            // example.co.uk / example.com.br keep three labels
+            return if (p.size >= 3 && p.last().length == 2 && p[p.size - 2].length <= 3) p.takeLast(3).joinToString(".") else p.takeLast(2).joinToString(".")
+        }
+        return base(a) == base(b)
+    }
+
+    /** Lets a pop-up start in a hidden throwaway view just long enough to learn its address. */
+    private fun catchPopupTarget(resultMsg: Message, onUrl: (String) -> Unit) {
+        val probe = WebView(activity ?: app)
+        var done = false
+        fun finish(url: String?) {
+            if (done) return
+            done = true
+            main.post { runCatching { probe.stopLoading(); probe.destroy() } }
+            if (url != null && url.startsWith("http")) main.post { onUrl(url) }
+        }
+        probe.settings.javaScriptEnabled = false
+        probe.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { finish(request.url.toString()); return true }
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { if (url.startsWith("http")) finish(url) }
+        }
+        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return finish(null)
+        transport.webView = probe
+        resultMsg.sendToTarget()
+        main.postDelayed({ finish(null) }, 5_000)
+    }
+
     /** Registers a tab the engine has not seen yet without creating its WebView (used for popups). */
     fun register(tab: BrowserTab) { tabsById[tab.id] = tab }
 
@@ -837,4 +944,26 @@ class BrowserEngine @Inject constructor(
     companion object {
         const val PRIVATE_PROFILE = "kaivo-private"
     }
+
+    /** Tells the engine which link a tap was on, and whether that link covered most of the screen (an ad overlay). */
+    internal val TAP_WATCH = """
+    (function(){
+      if (window.__kfTap) return; window.__kfTap = 1;
+      document.addEventListener('click', function(e){
+        try {
+          var B = window.KaivoBridge; if (!B || !B.onTap) return;
+          var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+          var overlay = false;
+          if (a) {
+            var r = a.getBoundingClientRect(), vw = innerWidth || 1, vh = innerHeight || 1;
+            var cs = getComputedStyle(a);
+            var area = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+            overlay = area > vw * vh * 0.5 || parseFloat(cs.opacity) < 0.1 || (cs.position == 'fixed' && area > vw * vh * 0.25);
+          }
+          B.onTap(a ? a.href : '', overlay);
+        } catch (_) {}
+      }, true);
+    })();
+    """.trimIndent()
+
 }

@@ -1,7 +1,8 @@
 package com.kaivoflow.feature.browser.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,24 +20,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Title
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,14 +40,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -164,6 +157,27 @@ internal fun DownloadSheetContent(
             Box(Modifier.weight(1f)) { Field(stem, "File name", singleLine = false) { stem = it } }
             Box(Modifier.width(72.dp)) { Field(ext, "ext", accentText = true) { ext = it.filter { c -> c.isLetterOrDigit() }.take(8) } }
         }
+        // A video's type can be changed for real: MP4 is made after the download (copied, or converted when needed).
+        val sourceExt = remember(draft.url) { draft.fileName.substringAfterLast('.', "").lowercase() }
+        if (sourceExt in setOf("mkv", "webm", "ts", "flv", "avi", "mp4", "mov")) {
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Save as", style = MaterialTheme.typography.labelMedium, color = colors.inkMuted)
+                Pill(sourceExt.uppercase() + " (as sent)", ext.equals(sourceExt, true), { ext = sourceExt })
+                if (sourceExt != "mp4") Pill("MP4", ext.equals("mp4", true), { ext = "mp4" })
+                else Pill("MKV", ext.equals("mkv", true), { ext = "mkv" })
+            }
+            val target = ext.lowercase()
+            if (target != sourceExt && target.isNotBlank()) {
+                Text(
+                    when {
+                        target == "mp4" -> "Real conversion to MP4 after the download: tracks are copied when they fit, re-encoded when they don't. Not just a new name."
+                        target in setOf("mkv", "webm") -> "Made with the FFmpeg plugin after the download; without it the file keeps its real type."
+                        else -> "Only the name changes: the file stays ${sourceExt.uppercase()} inside."
+                    },
+                    style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
         if (otherName != null) {
             Text(
                 (if (useTitle) "Use original name: " else "Use page title: ") + otherName.substringBeforeLast('.'),
@@ -252,8 +266,6 @@ private fun ActionButton(icon: ImageVector?, label: String, modifier: Modifier, 
     }
 }
 
-@Suppress("unused")
-private val unusedShape = CircleShape
 
 /** "File already exists": numbered copy, overwrite, overwrite and drop the old entry, update the old link, cancel, or rename. */
 @Composable

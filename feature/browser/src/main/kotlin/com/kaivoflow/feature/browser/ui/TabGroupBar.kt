@@ -77,8 +77,17 @@ internal fun TabGroupBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(tint))
+        // Keep the showing tab in view: in a big group it was often scrolled off the bar.
+        val scroll = rememberScrollState()
+        val selectedIndex = members.indexOfFirst { it.id == selectedId }
+        androidx.compose.runtime.LaunchedEffect(selectedIndex, members.size) {
+            if (selectedIndex >= 0) {
+                val target = (selectedIndex * step - (scroll.viewportSize - step) / 2f).roundToInt()
+                scroll.animateScrollTo(target.coerceIn(0, scroll.maxValue.coerceAtLeast(0)))
+            }
+        }
         Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState(), enabled = dragging == null).padding(horizontal = 6.dp),
+            Modifier.weight(1f).horizontalScroll(scroll, enabled = dragging == null).padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

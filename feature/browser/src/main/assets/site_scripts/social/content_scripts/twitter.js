@@ -19,7 +19,9 @@
     // CONSTANTS & TOKENS
     // ─────────────────────────────────────────────────
     var X_GQL_TWEET_HASH = '0hWvDhmW8YQ-S_ib3azIrw'; // TweetResultByRestId
-    var X_BEARER_TOKEN = ''; // Token loaded from chrome.storage, set by user in extension or auto-extracted
+    // X's public web-app token (sent by every x.com page). A token captured from the page replaces it.
+    var X_WEB_BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
+    var X_BEARER_TOKEN = ''; // Token loaded from chrome.storage, or captured from the page
 
     // Platform check: only run token extraction on X.com / twitter.com
     var IS_X_PLATFORM = false;
@@ -55,6 +57,82 @@
         responsive_web_enhance_cards_enabled: false
     });
 
+
+    // ─────────────────────────────────────────────────
+    // PAGE ADAPTER: X's current web app has no data-testid markers. This puts the
+    // markers the rest of the script looks for back onto the page (tweet, author,
+    // photo, video, text, pinned/repost line, profile action row), from roles,
+    // links and aria labels, so every feature below keeps working unchanged.
+    // ─────────────────────────────────────────────────
+    var X_HANDLE_HREF = /^\/[A-Za-z0-9_]{1,15}$/;
+
+    function xTag(el, id) {
+        if (el && !el.hasAttribute('data-testid')) el.setAttribute('data-testid', id);
+    }
+
+    function xAdaptArticle(article) {
+        if (!article.querySelector('a[href*="/status/"]')) return;
+        xTag(article, 'tweet');
+
+        // "Pinned" / "NASA reposted" line above the author
+        for (var c = 0; c < Math.min(2, article.children.length); c++) {
+            var line = article.children[c];
+            var lineText = (line.innerText || '').trim();
+            if (lineText && lineText.length < 80 && lineText.indexOf('\n') < 0 && /pinned|reposted|retweeted/i.test(lineText)) {
+                xTag(line, 'socialContext');
+                break;
+            }
+        }
+
+        var text = article.querySelector('div[lang][dir="auto"], div[lang]');
+        if (text) xTag(text, 'tweetText');
+
+        // Author: the first profile link that is not the avatar, the repost line or a mention in the text
+        if (!article.querySelector('[data-testid="User-Name"]')) {
+            var links = article.querySelectorAll('a[href^="/"]');
+            for (var i = 0; i < links.length; i++) {
+                var l = links[i];
+                if (!X_HANDLE_HREF.test(l.getAttribute('href') || '')) continue;
+                if (l.querySelector('img')) continue;
+                if (l.closest('[data-testid="socialContext"], [data-testid="tweetText"]')) continue;
+                xTag(l.parentElement, 'User-Name');
+                break;
+            }
+        }
+
+        var photos = article.querySelectorAll('img[src*="pbs.twimg.com/media"]');
+        for (var p = 0; p < photos.length; p++) {
+            xTag(photos[p].closest('a[href*="/photo/"]') || photos[p].parentElement, 'tweetPhoto');
+        }
+        var videos = article.querySelectorAll('video');
+        for (var v = 0; v < videos.length; v++) {
+            xTag(videos[v].closest('a[href*="/video/"]') || videos[v].parentElement, 'videoPlayer');
+        }
+    }
+
+    function xAdaptPage() {
+        try {
+            var articles = document.querySelectorAll('article');
+            for (var i = 0; i < articles.length; i++) xAdaptArticle(articles[i]);
+
+            // Profile header: the Follow / Following / Edit profile button marks the action row
+            if (!document.querySelector('[data-testid="userActions"]')) {
+                var follow = document.querySelector('main [aria-label^="Follow @"], main [aria-label^="Following @"], main [aria-label^="Unfollow @"]');
+                if (!follow) {
+                    var buttons = document.querySelectorAll('main button, main a[href="/settings/profile"]');
+                    for (var b = 0; b < buttons.length; b++) {
+                        if (/^edit profile$/i.test((buttons[b].innerText || '').trim())) { follow = buttons[b]; break; }
+                    }
+                }
+                if (follow) {
+                    var slot = follow;
+                    while (slot.parentElement && slot.parentElement.children.length < 2 && slot.parentElement.tagName !== 'MAIN') slot = slot.parentElement;
+                    xTag(slot, 'userActions');
+                }
+            }
+        } catch (e) { }
+    }
+
     function xGetCsrfToken() {
         try {
             var m = document.cookie.match(/ct0=([^;]+)/);
@@ -65,12 +143,7 @@
     }
 
     function xGetBearerToken() {
-            var token = X_BEARER_TOKEN;
-            if (!token) {
-                console.warn('[Kaivo X] No Bearer token configured. X API requests will likely fail.');
-                return '';
-            }
-            return decodeURIComponent(token);
+            return decodeURIComponent(X_BEARER_TOKEN || X_WEB_BEARER);
         }
 
     function xBuildHeaders() {
@@ -104,14 +177,13 @@
                     // Method 1: Override fetch to capture Authorization header
                     const originalFetch = window.fetch;
                     window.fetch = async function(url, options = {}) {
-                        const headers = options.headers || {};
-                        // Check for Bearer token in request headers
+                        const headers = (options && options.headers) || {};
+                        // Check for Bearer token in request headers (a plain object or a Headers instance)
                         let authHeader = null;
-                        if (headers['Authorization'] && headers['Authorization'].startsWith('Bearer ')) {
-                            authHeader = headers['Authorization'];
-                        } else if (headers['authorization'] && headers['authorization'].startsWith('Bearer ')) {
-                            authHeader = headers['authorization'];
-                        }
+                        try {
+                            const raw = typeof headers.get === 'function' ? headers.get('authorization') : (headers['Authorization'] || headers['authorization']);
+                            if (raw && String(raw).startsWith('Bearer ')) authHeader = String(raw);
+                        } catch (e) { }
 
                         if (authHeader) {
                                                     const token = authHeader.replace('Bearer ', '').trim();
@@ -410,7 +482,7 @@
             if (r.status === 429 && retryCount < 4) {
                 console.warn('[Kaivo X] Twitter 429 rate limit hit. Backing off before retry #' + (retryCount + 1));
                 if (xHudElements && xHudElements.status) {
-                    xHudElements.status.textContent = '⏳ Rate limit reached, cooling down…';
+                    xHudElements.status.textContent = 'Rate limit reached, cooling down…';
                     for (var c = 30; c > 0; c--) {
                         if (xShouldStop) break;
                         xHudElements.substatus.textContent = 'Resuming in ' + c + 's… (Do not close tab)';
@@ -700,15 +772,15 @@
                         'right: 18px',
                         'z-index: 2147483647',
                         'width: 380px',
-                        'background: rgba(15, 20, 25, 0.94)',
+                        'background: rgba(18, 16, 28, 0.94)',
                         'backdrop-filter: blur(16px)',
                         '-webkit-backdrop-filter: blur(16px)',
                         'border: 1px solid rgba(255, 255, 255, 0.16)',
-                        'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 20px rgba(29, 155, 240, 0.2)',
+                        'box-shadow: 0 16px 40px rgba(9, 8, 14, 0.6), 0 0 20px rgba(157, 123, 255, 0.2)',
                         'border-radius: 16px',
                         'padding: 16px',
-                        'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                        'color: #f7f9f9',
+                        'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+                        'color: #F8F6FC',
                         'box-sizing: border-box',
                         'line-height: 1.4',
                         'transition: all 0.25s ease'
@@ -717,37 +789,37 @@
                     hud.innerHTML = `
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <div style="width:28px;height:28px;border-radius:50%;background:#1d9bf0;display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(29,155,240,0.5);">
+                    <div style="width:28px;height:28px;border-radius:50%;background:#9D7BFF;display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(157,123,255,0.5);">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
                         </svg>
                     </div>
                     <div>
                         <div style="font-weight:700;font-size:14px;letter-spacing:0.2px;">Kaivo • X</div>
-                        <div style="font-size:11px;color:#8b98a5;">@${username} • <span id="ss_x_folder">${targetFolder}</span></div>
+                        <div style="font-size:11px;color:#B4AEC8;">@${username} • <span id="ss_x_folder">${targetFolder}</span></div>
                     </div>
                 </div>
-                <div id="ss_x_badge" style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(29,155,240,0.2);color:#1d9bf0;border:1px solid rgba(29,155,240,0.4);">
+                <div id="ss_x_badge" style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(157,123,255,0.2);color:#9D7BFF;border:1px solid rgba(157,123,255,0.4);">
                     RUNNING
                 </div>
             </div>
 
             <div style="background:rgba(255,255,255,0.04);border-radius:10px;padding:10px 12px;margin-bottom:12px;border:1px solid rgba(255,255,255,0.06);">
-                <div id="ss_x_status" style="font-size:13px;font-weight:600;color:#e7e9ea;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                <div id="ss_x_status" style="font-size:13px;font-weight:600;color:#F8F6FC;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                     Initializing scrolling…
                 </div>
-                <div id="ss_x_substatus" style="font-size:11px;color:#8b98a5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                <div id="ss_x_substatus" style="font-size:11px;color:#B4AEC8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                     Searching for posts…
                 </div>
             </div>
 
             <!-- Real-time Download Progress Bar with Skip Cross -->
-            <div id="ss_x_prog_wrap" style="display:none;margin-bottom:12px;background:rgba(0,0,0,0.3);padding:10px;border-radius:10px;border:1px solid rgba(29,155,240,0.25);">
+            <div id="ss_x_prog_wrap" style="display:none;margin-bottom:12px;background:rgba(9,8,14,0.3);padding:10px;border-radius:10px;border:1px solid rgba(157,123,255,0.25);">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;">
-                    <span id="ss_x_file_lbl" style="color:#71767b;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">file.mp4</span>
+                    <span id="ss_x_file_lbl" style="color:#756E8C;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">file.mp4</span>
                     <div style="display:flex;align-items:center;gap:8px;">
-                        <span id="ss_x_speed_lbl" style="color:#00ba7c;font-weight:600;">0 MB/s</span>
-                        <button id="ss_x_btn_skip_item" type="button" title="Skip this item and download next" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                        <span id="ss_x_speed_lbl" style="color:#3EE0A5;font-weight:600;">0 MB/s</span>
+                        <button id="ss_x_btn_skip_item" type="button" title="Skip this item and download next" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                                 <line x1="18" y1="6" x2="6" y2="18"></line>
                                 <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -756,27 +828,27 @@
                     </div>
                 </div>
                 <div style="width:100%;height:7px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_x_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#1d9bf0,#00ba7c);border-radius:999px;transition:width 0.15s ease;"></div>
+                    <div id="ss_x_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#9D7BFF,#3EE0A5);border-radius:999px;transition:width 0.15s ease;"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b98a5;">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
                     <span id="ss_x_bytes_lbl">0 MB / 0 MB</span>
-                    <span id="ss_x_pct_lbl" style="font-weight:700;color:#1d9bf0;">0%</span>
+                    <span id="ss_x_pct_lbl" style="font-weight:700;color:#9D7BFF;">0%</span>
                 </div>
             </div>
 
             <!-- Overall Stats Counter -->
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:12px;text-align:center;">
                 <div style="background:rgba(255,255,255,0.04);padding:8px 4px;border-radius:8px;">
-                    <div id="ss_x_stat_scanned" style="font-size:15px;font-weight:800;color:#f7f9f9;">0</div>
-                    <div style="font-size:10px;color:#71767b;text-transform:uppercase;font-weight:600;">Scanned</div>
+                    <div id="ss_x_stat_scanned" style="font-size:15px;font-weight:800;color:#F8F6FC;">0</div>
+                    <div style="font-size:10px;color:#756E8C;text-transform:uppercase;font-weight:600;">Scanned</div>
                 </div>
-                <div style="background:rgba(0,186,124,0.08);border:1px solid rgba(0,186,124,0.2);padding:8px 4px;border-radius:8px;">
-                    <div id="ss_x_stat_downloaded" style="font-size:15px;font-weight:800;color:#00ba7c;">0</div>
-                    <div style="font-size:10px;color:#00ba7c;text-transform:uppercase;font-weight:600;">Downloaded</div>
+                <div style="background:rgba(62,224,165,0.08);border:1px solid rgba(62,224,165,0.2);padding:8px 4px;border-radius:8px;">
+                    <div id="ss_x_stat_downloaded" style="font-size:15px;font-weight:800;color:#3EE0A5;">0</div>
+                    <div style="font-size:10px;color:#3EE0A5;text-transform:uppercase;font-weight:600;">Downloaded</div>
                 </div>
                 <div style="background:rgba(255,255,255,0.04);padding:8px 4px;border-radius:8px;">
-                    <div id="ss_x_stat_skipped" style="font-size:15px;font-weight:800;color:#eab308;">0</div>
-                    <div style="font-size:10px;color:#71767b;text-transform:uppercase;font-weight:600;">Skipped</div>
+                    <div id="ss_x_stat_skipped" style="font-size:15px;font-weight:800;color:#FFBE55;">0</div>
+                    <div style="font-size:10px;color:#756E8C;text-transform:uppercase;font-weight:600;">Skipped</div>
                 </div>
             </div>
 
@@ -785,7 +857,7 @@
                 <button id="ss_x_btn_pause" style="flex:1;height:34px;border-radius:999px;background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.15);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                     Pause
                 </button>
-                <button id="ss_x_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
+                <button id="ss_x_btn_stop" style="flex:1;height:34px;border-radius:999px;background:rgba(255,107,139,0.18);color:#FF8FA8;border:1px solid rgba(255,107,139,0.3);font-size:12px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                     Stop
                 </button>
             </div>
@@ -814,14 +886,14 @@
 
                     if (xHudElements.btnSkipItem) {
                         xHudElements.btnSkipItem.onmouseenter = function () {
-                            xHudElements.btnSkipItem.style.background = '#ef4444';
+                            xHudElements.btnSkipItem.style.background = '#FF6B8B';
                             xHudElements.btnSkipItem.style.color = '#ffffff';
                             xHudElements.btnSkipItem.style.transform = 'scale(1.15)';
-                            xHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(239,68,68,0.6)';
+                            xHudElements.btnSkipItem.style.boxShadow = '0 0 10px rgba(255,107,139,0.6)';
                         };
                         xHudElements.btnSkipItem.onmouseleave = function () {
-                            xHudElements.btnSkipItem.style.background = 'rgba(239,68,68,0.2)';
-                            xHudElements.btnSkipItem.style.color = '#ef4444';
+                            xHudElements.btnSkipItem.style.background = 'rgba(255,107,139,0.2)';
+                            xHudElements.btnSkipItem.style.color = '#FF6B8B';
                             xHudElements.btnSkipItem.style.transform = 'scale(1)';
                             xHudElements.btnSkipItem.style.boxShadow = 'none';
                         };
@@ -872,15 +944,15 @@
                             'right: 24px',
                             'z-index: 2147483647',
                             'width: 340px',
-                            'background: rgba(15, 20, 25, 0.95)',
+                            'background: rgba(18, 16, 28, 0.95)',
                             'backdrop-filter: blur(16px)',
                             '-webkit-backdrop-filter: blur(16px)',
                             'border: 1px solid rgba(255, 255, 255, 0.18)',
-                            'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7), 0 0 20px rgba(29, 155, 240, 0.25)',
+                            'box-shadow: 0 16px 40px rgba(9, 8, 14, 0.7), 0 0 20px rgba(157, 123, 255, 0.25)',
                             'border-radius: 14px',
                             'padding: 14px 16px',
-                            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                            'color: #f7f9f9',
+                            'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+                            'color: #F8F6FC',
                             'box-sizing: border-box',
                             'transition: opacity 0.25s ease, transform 0.25s ease'
                         ].join(';');
@@ -888,14 +960,14 @@
                         toast.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                     <div style="display:flex;align-items:center;gap:8px;max-width:260px;overflow:hidden;">
-                        <div style="width:22px;height:22px;border-radius:50%;background:#1d9bf0;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                        <div style="width:22px;height:22px;border-radius:50%;background:#9D7BFF;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
                             </svg>
                         </div>
-                        <span id="ss_x_toast_file" style="font-size:12px;font-weight:600;color:#e7e9ea;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
+                        <span id="ss_x_toast_file" style="font-size:12px;font-weight:600;color:#F8F6FC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${filename}</span>
                     </div>
-                    <button id="ss_x_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);color:#ef4444;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
+                    <button id="ss_x_toast_cross" type="button" title="Cancel download" style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,107,139,0.2);border:1px solid rgba(255,107,139,0.5);color:#FF6B8B;cursor:pointer;padding:0;transition:all 0.15s ease;outline:none;flex-shrink:0;">
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                             <line x1="18" y1="6" x2="6" y2="18"></line>
                             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -903,13 +975,13 @@
                     </button>
                 </div>
                 <div style="width:100%;height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;margin-bottom:6px;">
-                    <div id="ss_x_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#1d9bf0,#00ba7c);border-radius:999px;transition:width 0.15s ease;"></div>
+                    <div id="ss_x_toast_prog_fill" style="height:100%;width:0%;background:linear-gradient(90deg,#9D7BFF,#3EE0A5);border-radius:999px;transition:width 0.15s ease;"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b98a5;">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#B4AEC8;">
                     <span id="ss_x_toast_bytes">0 MB / 0 MB</span>
                     <div style="display:flex;gap:8px;">
-                        <span id="ss_x_toast_speed" style="color:#00ba7c;font-weight:600;">0 MB/s</span>
-                        <span id="ss_x_toast_pct" style="font-weight:700;color:#1d9bf0;">0%</span>
+                        <span id="ss_x_toast_speed" style="color:#3EE0A5;font-weight:600;">0 MB/s</span>
+                        <span id="ss_x_toast_pct" style="font-weight:700;color:#9D7BFF;">0%</span>
                     </div>
                 </div>
             `;
@@ -919,13 +991,13 @@
 
                         var crossBtn = toast.querySelector('#ss_x_toast_cross');
                         crossBtn.onmouseenter = function () {
-                            crossBtn.style.background = '#ef4444';
+                            crossBtn.style.background = '#FF6B8B';
                             crossBtn.style.color = '#fff';
                             crossBtn.style.transform = 'scale(1.15)';
                         };
                         crossBtn.onmouseleave = function () {
-                            crossBtn.style.background = 'rgba(239,68,68,0.2)';
-                            crossBtn.style.color = '#ef4444';
+                            crossBtn.style.background = 'rgba(255,107,139,0.2)';
+                            crossBtn.style.color = '#FF6B8B';
                             crossBtn.style.transform = 'scale(1)';
                         };
                         crossBtn.onclick = function (e) {
@@ -948,7 +1020,7 @@
                         xSingleToast.style.transform = 'translateY(0)';
                         xSingleToastElements.file.textContent = filename;
                         xSingleToastElements.fill.style.width = '0%';
-                        xSingleToastElements.fill.style.background = 'linear-gradient(90deg,#1d9bf0,#00ba7c)';
+                        xSingleToastElements.fill.style.background = 'linear-gradient(90deg,#9D7BFF,#3EE0A5)';
                         xSingleToastElements.pct.textContent = '0%';
                         xSingleToastElements.bytes.textContent = '0 MB / 0 MB';
                         xSingleToastElements.speed.textContent = '0 MB/s';
@@ -973,7 +1045,7 @@
                         xSingleToastElements.cross.style.display = 'none';
                         if (isSuccess) {
                             xSingleToastElements.fill.style.width = '100%';
-                            xSingleToastElements.fill.style.background = '#00ba7c';
+                            xSingleToastElements.fill.style.background = '#3EE0A5';
                         }
                     }
                     setTimeout(function () {
@@ -1003,7 +1075,7 @@
                     overlay.style.cssText = [
                         'position: fixed',
                         'inset: 0',
-                        'background: rgba(0, 0, 0, 0.72)',
+                        'background: rgba(9, 8, 14, 0.72)',
                         'backdrop-filter: blur(8px)',
                         '-webkit-backdrop-filter: blur(8px)',
                         'z-index: 2147483646',
@@ -1011,55 +1083,55 @@
                         'align-items: center',
                         'justify-content: center',
                         'padding: 16px',
-                        'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+                        'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
                     ].join(';');
 
                     var defaultFolder = 'x_' + username;
 
                     overlay.innerHTML = `
-            <div style="width:440px;max-width:100%;background:#000000;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.8);color:#f7f9f9;box-sizing:border-box;">
+            <div style="width:440px;max-width:100%;background:#000000;border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(9,8,14,0.8);color:#F8F6FC;box-sizing:border-box;">
                 <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
-                    <div style="width:40px;height:40px;border-radius:50%;background:#1d9bf0;display:flex;align-items:center;justify-content:center;box-shadow:0 0 14px rgba(29,155,240,0.5);">
+                    <div style="width:40px;height:40px;border-radius:50%;background:#9D7BFF;display:flex;align-items:center;justify-content:center;box-shadow:0 0 14px rgba(157,123,255,0.5);">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
                         </svg>
                     </div>
                     <div>
                         <div style="font-size:18px;font-weight:800;">Download All Posts</div>
-                        <div style="font-size:13px;color:#8b98a5;">@${username} • One-by-One Sequential</div>
+                        <div style="font-size:13px;color:#B4AEC8;">@${username} • One by one, multi-part engine</div>
                     </div>
                 </div>
 
                 <!-- Folder Location Input -->
                 <div style="margin-bottom:18px;">
-                    <label style="display:block;font-size:13px;font-weight:700;color:#e7e9ea;margin-bottom:6px;">
+                    <label style="display:block;font-size:13px;font-weight:700;color:#F8F6FC;margin-bottom:6px;">
                         Folder Location / Subfolder
                     </label>
                     <input id="ss_x_input_folder" type="text" value="${defaultFolder}" placeholder="e.g. x_${username}" 
                         style="width:100%;height:40px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:10px;padding:0 12px;font-size:14px;color:#fff;outline:none;box-sizing:border-box;transition:border-color 0.2s;" />
-                    <div style="font-size:11px;color:#71767b;margin-top:6px;line-height:1.4;">
-                        ✓ Files stream directly into your <b style="color:#e7e9ea">Downloads/[folder]</b> one by one.<br>
-                        ✓ Zero RAM memory buffering (no ZIP).
+                    <div style="font-size:11px;color:#756E8C;margin-top:6px;line-height:1.4;">
+                        Files download one by one, each over many connections, into your <b style="color:#F8F6FC">Downloads/[folder]</b> through KaivoFlow's engine.<br>
+                        No memory buffering (no ZIP).
                     </div>
                 </div>
 
                 <!-- Media Filter Checkbox / Selection -->
                 <div style="margin-bottom:20px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 14px;">
-                    <div style="font-size:13px;font-weight:700;color:#e7e9ea;margin-bottom:10px;">
+                    <div style="font-size:13px;font-weight:700;color:#F8F6FC;margin-bottom:10px;">
                         What media would you like to download?
                     </div>
                     
                     <div style="display:flex;flex-direction:column;gap:10px;">
                         <label style="display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;">
-                            <input type="radio" name="ss_x_media_type" value="video" checked style="accent-color:#1d9bf0;width:17px;height:17px;" />
-                            <span><b style="color:#fff">Only Videos</b> <span style="color:#8b98a5;">(Highest bitrate MP4 available)</span></span>
+                            <input type="radio" name="ss_x_media_type" value="video" checked style="accent-color:#9D7BFF;width:17px;height:17px;" />
+                            <span><b style="color:#fff">Only Videos</b> <span style="color:#B4AEC8;">(Highest bitrate MP4 available)</span></span>
                         </label>
                         <label style="display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;">
-                            <input type="radio" name="ss_x_media_type" value="both" style="accent-color:#1d9bf0;width:17px;height:17px;" />
-                            <span><b style="color:#fff">Both Videos & Images</b> <span style="color:#8b98a5;">(Original HD resolution)</span></span>
+                            <input type="radio" name="ss_x_media_type" value="both" style="accent-color:#9D7BFF;width:17px;height:17px;" />
+                            <span><b style="color:#fff">Both Videos & Images</b> <span style="color:#B4AEC8;">(Original HD resolution)</span></span>
                         </label>
                         <label style="display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;">
-                            <input type="radio" name="ss_x_media_type" value="image" style="accent-color:#1d9bf0;width:17px;height:17px;" />
+                            <input type="radio" name="ss_x_media_type" value="image" style="accent-color:#9D7BFF;width:17px;height:17px;" />
                             <span><b style="color:#fff">Only Images</b></span>
                         </label>
                     </div>
@@ -1068,11 +1140,11 @@
                 <!-- Option: Use Post Caption as Filename -->
                 <div style="margin-bottom:20px;">
                     <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;user-select:none;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px 14px;">
-                        <input type="checkbox" id="ss_x_opt_caption_name" ${localStorage.getItem('ss_use_caption_name') === '1' ? 'checked' : ''} style="accent-color:#1d9bf0;width:18px;height:18px;margin-top:2px;cursor:pointer;" />
+                        <input type="checkbox" id="ss_x_opt_caption_name" ${localStorage.getItem('ss_use_caption_name') === '1' ? 'checked' : ''} style="accent-color:#9D7BFF;width:18px;height:18px;margin-top:2px;cursor:pointer;" />
                         <div>
                             <div style="font-size:13px;font-weight:700;color:#fff;">Name files using post caption</div>
-                            <div style="font-size:11px;color:#8b98a5;margin-top:2px;line-height:1.4;">
-                                Uses caption text e.g. <b style="color:#1d9bf0;">Mirnalini Ravi.jpg</b> or <b style="color:#1d9bf0;">Mirnalini Ravi_1.jpg</b> with auto-numbering <b style="color:#1d9bf0;">(2)</b> for duplicate captions.
+                            <div style="font-size:11px;color:#B4AEC8;margin-top:2px;line-height:1.4;">
+                                Uses caption text e.g. <b style="color:#9D7BFF;">Mirnalini Ravi.jpg</b> or <b style="color:#9D7BFF;">Mirnalini Ravi_1.jpg</b> with auto-numbering <b style="color:#9D7BFF;">(2)</b> for duplicate captions.
                             </div>
                         </div>
                     </label>
@@ -1083,7 +1155,7 @@
                     <button id="ss_x_btn_cancel" style="flex:1;height:42px;border-radius:999px;background:rgba(255,255,255,0.1);color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;transition:background 0.2s;">
                         Cancel
                     </button>
-                    <button id="ss_x_btn_start" style="flex:1;height:42px;border-radius:999px;background:#1d9bf0;color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 0 16px rgba(29,155,240,0.5);transition:background 0.2s;">
+                    <button id="ss_x_btn_start" style="flex:1;height:42px;border-radius:999px;background:#9D7BFF;color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 0 16px rgba(157,123,255,0.5);transition:background 0.2s;">
                         Start Downloading
                     </button>
                 </div>
@@ -1138,19 +1210,22 @@
 
                     var processedTweetIds = new Set();
                     var stats = { scanned: 0, downloaded: 0, skipped: 0 };
+                    // Files go to KaivoFlow's download engine one after another; the engine splits each over many connections.
+                    var xPool = Kaivo.pool();
+                    var xProg = Kaivo.progressGroup(xUpdateHudProgress);
 
                     var hud = xCreateHud(
                         username,
                         folder,
                         function onPauseToggle() {
-                            xIsPaused = !xIsPaused;
+                            xIsPaused = !xIsPaused; try { var pausePort = xGetPort(); if (pausePort) pausePort.postMessage({ action: xIsPaused ? 'PAUSE_DOWNLOAD' : 'RESUME_DOWNLOAD' }); } catch (e) { }
                             if (hud.btnPause) {
                                 hud.btnPause.textContent = xIsPaused ? 'Resume' : 'Pause';
-                                hud.btnPause.style.background = xIsPaused ? '#1d9bf0' : 'rgba(255,255,255,0.1)';
+                                hud.btnPause.style.background = xIsPaused ? '#9D7BFF' : 'rgba(255,255,255,0.1)';
                             }
                             if (hud.badge) {
                                 hud.badge.textContent = xIsPaused ? 'PAUSED' : 'RUNNING';
-                                hud.badge.style.color = xIsPaused ? '#eab308' : '#1d9bf0';
+                                hud.badge.style.color = xIsPaused ? '#FFBE55' : '#9D7BFF';
                             }
                         },
                         function onStop() {
@@ -1178,6 +1253,7 @@
                             if (xShouldStop) break;
 
                             // 1. Scan current DOM for articles
+                            xAdaptPage();
                             var articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
                             var nextArticle = null;
                             var nextTweetId = null;
@@ -1247,10 +1323,10 @@
                             var oldPosition = nextArticle.style.position;
 
                             nextArticle.style.position = 'relative';
-                            nextArticle.style.outline = '3px solid #1d9bf0';
+                            nextArticle.style.outline = '3px solid #9D7BFF';
                             nextArticle.style.outlineOffset = '4px';
                             nextArticle.style.borderRadius = '16px';
-                            nextArticle.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.2), 0 0 30px rgba(29, 155, 240, 0.65)';
+                            nextArticle.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.2), 0 0 30px rgba(157, 123, 255, 0.65)';
                             nextArticle.style.transition = 'all 0.3s ease';
 
                             var xTargetBadge = document.createElement('div');
@@ -1260,15 +1336,15 @@
                                 'top: 12px',
                                 'right: 16px',
                                 'z-index: 100',
-                                'background: linear-gradient(135deg, #1d9bf0, #0284c7)',
+                                'background: linear-gradient(135deg, #9D7BFF, #0284c7)',
                                 'color: #ffffff',
-                                'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                                'font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
                                 'font-size: 11px',
                                 'font-weight: 800',
                                 'letter-spacing: 0.5px',
                                 'padding: 5px 12px',
                                 'border-radius: 999px',
-                                'box-shadow: 0 4px 14px rgba(0,0,0,0.5), 0 0 10px rgba(29,155,240,0.4)',
+                                'box-shadow: 0 4px 14px rgba(9,8,14,0.5), 0 0 10px rgba(157,123,255,0.4)',
                                 'display: flex',
                                 'align-items: center',
                                 'gap: 6px',
@@ -1292,7 +1368,7 @@
                                 hud.status.textContent = 'Skipped: Retweet / Repost';
                                 hud.substatus.textContent = 'Not authored by @' + username;
                                 if (xTargetBadge) xTargetBadge.remove();
-                                nextArticle.style.outline = '2px solid #eab308';
+                                nextArticle.style.outline = '2px solid #FFBE55';
 
                                 await new Promise(function (r) { setTimeout(r, 400); });
 
@@ -1312,7 +1388,7 @@
                                 hud.status.textContent = 'Skipped: Quoted Media';
                                 hud.substatus.textContent = 'Media belongs to ' + (quoteInfo.quoteAuthor || 'quoted user');
                                 if (xTargetBadge) xTargetBadge.remove();
-                                nextArticle.style.outline = '2px solid #eab308';
+                                nextArticle.style.outline = '2px solid #FFBE55';
 
                                 await new Promise(function (r) { setTimeout(r, 400); });
 
@@ -1340,7 +1416,7 @@
                                 hud.status.textContent = 'Skipped: Retweet / Repost';
                                 hud.substatus.textContent = 'Not authored by @' + username;
                                 if (xTargetBadge) xTargetBadge.remove();
-                                nextArticle.style.outline = '2px solid #eab308';
+                                nextArticle.style.outline = '2px solid #FFBE55';
 
                                 await new Promise(function (r) { setTimeout(r, 400); });
 
@@ -1446,49 +1522,47 @@
                                 continue;
                             }
 
-                            // 5. Sequential download of each media item
+                            // 5. Hand each media item to the download engine, one after another
                             for (var d = 0; d < toDownload.length; d++) {
                                 if (xShouldStop) break;
                                 var item = toDownload[d];
 
-                                hud.status.textContent = '⬇ Downloading ' + item.type + ' (' + (d + 1) + '/' + toDownload.length + ')';
-                                hud.substatus.textContent = item.filename;
-
                                 if (xTargetBadge) {
-                                    xTargetBadge.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#00ba7c;box-shadow:0 0 6px #00ba7c;"></span> ITEM ' + (d + 1) + '/' + toDownload.length + ' [' + item.type.toUpperCase() + ']';
+                                    xTargetBadge.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#3EE0A5;box-shadow:0 0 6px #3EE0A5;"></span> ITEM ' + (d + 1) + '/' + toDownload.length + ' [' + item.type.toUpperCase() + ']';
                                 }
 
-                                try {
-                                    await xDownloadFileDirect(item.url, item.filename, folder, function onProgress(p) {
-                                        xUpdateHudProgress(p.bytesReceived, p.totalBytes, p.speed, p.percent, p.filename);
-                                    });
-
-                                    stats.downloaded++;
-                                    updateStatsDisplay();
-                                    hud.status.textContent = '✓ Downloaded: ' + item.filename;
-                                } catch (dlErr) {
-                                    if (dlErr && (dlErr.isSkipped || dlErr.message === 'SKIPPED_BY_USER')) {
-                                        stats.skipped++;
-                                        updateStatsDisplay();
-                                        hud.status.textContent = '⏭ Skipped ' + item.type + ' (' + (d + 1) + '/' + toDownload.length + ')';
-                                        hud.substatus.textContent = 'Skipped: ' + item.filename + ' → trying next…';
-                                        await new Promise(function (r) { setTimeout(r, 400); });
-                                    } else {
-                                        console.error('[Kaivo X] Download error:', dlErr);
-                                        hud.status.textContent = '⚠ Error downloading ' + item.type;
-                                    }
-                                }
-
-                                xHideHudProgress();
+                                await xPool.add(function (item, label) {
+                                    return async function () {
+                                        // Named only when it really starts, so the card matches the progress bar.
+                                        hud.status.textContent = label;
+                                        hud.substatus.textContent = item.filename;
+                                        try {
+                                            await xDownloadFileDirect(item.url, item.filename, folder, function onProgress(p) {
+                                                xProg.set(item.filename, p);
+                                            });
+                                            stats.downloaded++;
+                                            updateStatsDisplay();
+                                        } catch (dlErr) {
+                                            stats.skipped++;
+                                            updateStatsDisplay();
+                                            if (!(dlErr && (dlErr.isSkipped || dlErr.message === 'SKIPPED_BY_USER'))) {
+                                                console.error('[Kaivo X] Download error:', dlErr);
+                                            }
+                                        } finally {
+                                            xProg.done(item.filename);
+                                            if (!xProg.count) xHideHudProgress();
+                                        }
+                                    };
+                                }(item, 'Downloading ' + item.type + ' (' + (d + 1) + '/' + toDownload.length + ')'));
                             }
 
                             // Restore article outline with glowing completion
                             if (xTargetBadge) {
-                                xTargetBadge.style.background = 'linear-gradient(135deg, #00ba7c, #059669)';
-                                xTargetBadge.innerHTML = '✓ POST #' + stats.scanned + ' COMPLETE (' + toDownload.length + '/' + toDownload.length + ')';
+                                xTargetBadge.style.background = 'linear-gradient(135deg, #3EE0A5, #059669)';
+                                xTargetBadge.innerHTML = 'Post #' + stats.scanned + ' · ' + toDownload.length + ' file' + (toDownload.length === 1 ? '' : 's') + ' downloading';
                             }
-                            nextArticle.style.outline = '3px solid #00ba7c';
-                            nextArticle.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.2), 0 0 28px rgba(0, 186, 124, 0.7)';
+                            nextArticle.style.outline = '3px solid #3EE0A5';
+                            nextArticle.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.2), 0 0 28px rgba(62, 224, 165, 0.7)';
                             await new Promise(function (r) { setTimeout(r, 450); });
 
                             if (xTargetBadge) xTargetBadge.remove();
@@ -1502,14 +1576,20 @@
                             // Short delay between posts for smooth user observation
                             await new Promise(function (r) { setTimeout(r, 400); });
                         }
+                        // Scanning is done; wait for the files still downloading.
+                        if (xPool.active || xPool.waiting) {
+                            hud.status.textContent = 'Finishing downloads…';
+                            hud.substatus.textContent = (xPool.active + xPool.waiting) + ' file(s) left';
+                        }
+                        await xPool.drain();
                     } finally {
                         xIsRunning = false;
                         if (hud.badge) {
                             hud.badge.textContent = xShouldStop ? 'STOPPED' : 'FINISHED';
-                            hud.badge.style.color = xShouldStop ? '#ef4444' : '#00ba7c';
+                            hud.badge.style.color = xShouldStop ? '#FF6B8B' : '#3EE0A5';
                         }
                         if (hud.status) {
-                            hud.status.textContent = xShouldStop ? 'Download stopped.' : '✅ All posts completed!';
+                            hud.status.textContent = xShouldStop ? 'Download stopped.' : 'All posts completed';
                         }
                         if (hud.substatus) {
                             hud.substatus.textContent = 'Downloaded: ' + stats.downloaded + ' • Folder: ' + folder;
@@ -1517,7 +1597,7 @@
                         if (hud.btnPause) hud.btnPause.style.display = 'none';
                         if (hud.btnStop) {
                             hud.btnStop.textContent = 'Close';
-                            hud.btnStop.style.background = '#1d9bf0';
+                            hud.btnStop.style.background = '#9D7BFF';
                             hud.btnStop.style.color = '#fff';
                             hud.btnStop.style.border = 'none';
                             hud.btnStop.onclick = function () {
@@ -1541,11 +1621,15 @@
                     var actionsRow = userActionsBtn.parentElement;
                     if (!actionsRow) return;
 
-                    var existingBtn = actionsRow.querySelector('.ss_x_profile_dl_btn');
-                    if (existingBtn) return;
+                    var existingBtn = document.querySelector('.ss_x_profile_dl_btn');
+                    if (existingBtn && existingBtn.getAttribute('data-user') === username) return;
+                    if (existingBtn) existingBtn.remove();
+                    // On a narrow screen the row has no room: the button gets its own full-width line below it.
+                    var ownLine = actionsRow.offsetWidth > 0 && actionsRow.offsetWidth < 520;
 
                     var btn = document.createElement('button');
                     btn.className = 'ss_x_profile_dl_btn';
+                    btn.setAttribute('data-user', username);
                     btn.title = 'Download All Posts from @' + username;
                     btn.style.cssText = [
                         'display: inline-flex',
@@ -1555,13 +1639,13 @@
                         'padding: 0 16px',
                         'height: 36px',
                         'border-radius: 9999px',
-                        'background: #1d9bf0',
+                        'background: #9D7BFF',
                         'color: #ffffff',
                         'font-size: 14px',
                         'font-weight: 700',
                         'border: none',
                         'cursor: pointer',
-                        'box-shadow: 0 2px 8px rgba(29, 155, 240, 0.4)',
+                        'box-shadow: 0 2px 8px rgba(157, 123, 255, 0.4)',
                         'transition: background 0.15s, transform 0.1s',
                         'margin-right: 8px',
                         'white-space: nowrap',
@@ -1580,7 +1664,7 @@
                         btn.style.transform = 'scale(1.02)';
                     };
                     btn.onmouseleave = function () {
-                        btn.style.background = '#1d9bf0';
+                        btn.style.background = '#9D7BFF';
                         btn.style.transform = 'scale(1)';
                     };
 
@@ -1596,7 +1680,25 @@
                         });
                     };
 
-                    actionsRow.insertBefore(btn, userActionsBtn);
+                    if (ownLine) {
+                        btn.style.width = 'calc(100% - 32px)';
+                        btn.style.margin = '12px 16px 4px';
+                        btn.style.height = '40px';
+                        btn.style.display = 'flex';
+                        // Climb to the first full-width block (not a side-by-side row), so the line never squeezes X's own buttons.
+                        var line = actionsRow;
+                        var vw = window.innerWidth || document.documentElement.clientWidth;
+                        while (line.parentElement && line.parentElement !== document.body) {
+                            var parent = line.parentElement;
+                            var cs = getComputedStyle(parent);
+                            var sideBySide = /flex/.test(cs.display) && !/column/.test(cs.flexDirection);
+                            if (parent.offsetWidth >= vw * 0.9 && !sideBySide) break;
+                            line = parent;
+                        }
+                        line.parentElement.insertBefore(btn, line.nextSibling);
+                    } else {
+                        actionsRow.insertBefore(btn, userActionsBtn);
+                    }
                 }
 
                 // ─────────────────────────────────────────────────
@@ -1632,7 +1734,7 @@
                         'width: 32px',
                         'height: 32px',
                         'border-radius: 50%',
-                        'background: rgba(15, 20, 25, 0.78)',
+                        'background: rgba(18, 16, 28, 0.78)',
                         'backdrop-filter: blur(8px)',
                         'border: 1px solid rgba(255, 255, 255, 0.2)',
                         'cursor: pointer',
@@ -1640,7 +1742,7 @@
                         'align-items: center',
                         'justify-content: center',
                         'color: #ffffff',
-                        'box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4)',
+                        'box-shadow: 0 4px 12px rgba(9, 8, 14, 0.4)',
                         'transition: transform 0.15s, background 0.15s'
                     ].join(';');
 
@@ -1651,11 +1753,11 @@
         `;
 
                     btn.onmouseenter = function () {
-                        btn.style.background = '#1d9bf0';
+                        btn.style.background = '#9D7BFF';
                         btn.style.transform = 'scale(1.1)';
                     };
                     btn.onmouseleave = function () {
-                        btn.style.background = 'rgba(15, 20, 25, 0.78)';
+                        btn.style.background = 'rgba(18, 16, 28, 0.78)';
                         btn.style.transform = 'scale(1)';
                     };
 
@@ -1705,7 +1807,7 @@
                                         await xDownloadFileDirect(bestVid, filename, '', function onProgress(p) {
                                             xUpdateSingleToast(p.bytesReceived, p.totalBytes, p.speed, p.percent);
                                         });
-                                        xCloseSingleToast('✓ Saved: ' + filename, true);
+                                        xCloseSingleToast('Saved: ' + filename, true);
                                     }
                                 } else if (m.type === 'photo') {
                                     var origImg = xUpgradeImageUrl(m.media_url_https || m.media_url);
@@ -1718,12 +1820,12 @@
                                         await xDownloadFileDirect(origImg, imgName, '', function onProgress(p) {
                                             xUpdateSingleToast(p.bytesReceived, p.totalBytes, p.speed, p.percent);
                                         });
-                                        xCloseSingleToast('✓ Saved: ' + imgName, true);
+                                        xCloseSingleToast('Saved: ' + imgName, true);
                                     }
                                 }
                             }
 
-                    btn.style.background = '#00ba7c';
+                    btn.style.background = '#3EE0A5';
                     btn.innerHTML = `
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M5 13l4 4L19 7"/>
@@ -1735,12 +1837,12 @@
                     } else {
                         console.error('[Kaivo X] Single tweet error:', err);
                         xCloseSingleToast('Download failed', false);
-                        btn.style.background = '#ef4444';
+                        btn.style.background = '#FF6B8B';
                     }
                 } finally {
                     setTimeout(function () {
                         btn.style.pointerEvents = 'auto';
-                        btn.style.background = 'rgba(15, 20, 25, 0.78)';
+                        btn.style.background = 'rgba(18, 16, 28, 0.78)';
                         btn.innerHTML = `
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
@@ -1787,7 +1889,7 @@
             'width: 36px',
             'height: 36px',
             'border-radius: 50%',
-            'background: rgba(15, 20, 25, 0.8)',
+            'background: rgba(18, 16, 28, 0.8)',
             'backdrop-filter: blur(8px)',
             'border: 1px solid rgba(255, 255, 255, 0.2)',
             'cursor: pointer',
@@ -1795,7 +1897,7 @@
             'align-items: center',
             'justify-content: center',
             'color: #ffffff',
-            'box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4)',
+            'box-shadow: 0 4px 12px rgba(9, 8, 14, 0.4)',
             'transition: transform 0.15s, background 0.15s'
         ].join(';');
 
@@ -1811,7 +1913,7 @@
             var tid = btn.getAttribute('data-tweet-id');
             if (!tid) return;
 
-            btn.style.background = '#1d9bf0';
+            btn.style.background = '#9D7BFF';
             try {
                 var data = await xFetchTweetMedia(tid);
                 var username = data.username || 'user';
@@ -1832,7 +1934,7 @@
                             await xDownloadFileDirect(bestVid, filename, '', function onProgress(p) {
                                 xUpdateSingleToast(p.bytesReceived, p.totalBytes, p.speed, p.percent);
                             });
-                            xCloseSingleToast('✓ Saved: ' + filename, true);
+                            xCloseSingleToast('Saved: ' + filename, true);
                         }
                     } else if (item.type === 'photo') {
                         var origImg = xUpgradeImageUrl(item.media_url_https || item.media_url);
@@ -1842,21 +1944,21 @@
                             await xDownloadFileDirect(origImg, imgName, '', function onProgress(p) {
                                 xUpdateSingleToast(p.bytesReceived, p.totalBytes, p.speed, p.percent);
                             });
-                            xCloseSingleToast('✓ Saved: ' + imgName, true);
+                            xCloseSingleToast('Saved: ' + imgName, true);
                         }
                     }
                 }
-                btn.style.background = '#00ba7c';
+                btn.style.background = '#3EE0A5';
             } catch (err) {
                 if (err && (err.isSkipped || err.message === 'SKIPPED_BY_USER')) {
                     xCloseSingleToast('Download cancelled', false);
                 } else {
-                    btn.style.background = '#ef4444';
+                    btn.style.background = '#FF6B8B';
                     xCloseSingleToast('Download failed', false);
                 }
             } finally {
                 setTimeout(function () {
-                    btn.style.background = 'rgba(15, 20, 25, 0.8)';
+                    btn.style.background = 'rgba(18, 16, 28, 0.8)';
                 }, 2000);
             }
         };
@@ -1901,7 +2003,7 @@
                 'width: 32px',
                 'height: 32px',
                 'border-radius: 50%',
-                'background: rgba(15, 20, 25, 0.85)',
+                'background: rgba(18, 16, 28, 0.85)',
                 'backdrop-filter: blur(8px)',
                 '-webkit-backdrop-filter: blur(8px)',
                 'border: 1px solid rgba(255, 255, 255, 0.25)',
@@ -1911,7 +2013,7 @@
                 'justify-content: center',
                 'cursor: pointer',
                 'padding: 0',
-                'box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5)',
+                'box-shadow: 0 4px 12px rgba(9, 8, 14, 0.5)',
                 'transition: transform 0.15s ease, background 0.15s ease',
                 'outline: none'
             ].join(';');
@@ -1924,11 +2026,11 @@
 
             btn.onmouseenter = function () {
                 btn.style.transform = 'scale(1.12)';
-                btn.style.background = '#1d9bf0';
+                btn.style.background = '#9D7BFF';
             };
             btn.onmouseleave = function () {
                 btn.style.transform = 'scale(1)';
-                btn.style.background = 'rgba(15, 20, 25, 0.85)';
+                btn.style.background = 'rgba(18, 16, 28, 0.85)';
             };
 
             btn.addEventListener('mousedown', function (e) {
@@ -2007,9 +2109,9 @@
                     await xDownloadFileDirect(downloadUrl, filename, '', function onProgress(p) {
                         xUpdateSingleToast(p.bytesReceived, p.totalBytes, p.speed, p.percent);
                     });
-                    xCloseSingleToast('✓ Saved: ' + filename, true);
+                    xCloseSingleToast('Saved: ' + filename, true);
 
-                    btn.style.background = '#00ba7c';
+                    btn.style.background = '#3EE0A5';
                     btn.innerHTML = `
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M5 13l4 4L19 7"/>
@@ -2021,12 +2123,12 @@
                     } else {
                         console.error('[Kaivo X] Grid download error:', err);
                         xCloseSingleToast('Download failed', false);
-                        btn.style.background = '#ef4444';
+                        btn.style.background = '#FF6B8B';
                     }
                 } finally {
                     setTimeout(function () {
                         btn.style.pointerEvents = 'auto';
-                        btn.style.background = 'rgba(15, 20, 25, 0.85)';
+                        btn.style.background = 'rgba(18, 16, 28, 0.85)';
                         btn.innerHTML = `
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 3v13M5 14l7 7 7-7M3 21h18"/>
@@ -2045,6 +2147,7 @@
     // ─────────────────────────────────────────────────
     function xScanPage() {
         try {
+            xAdaptPage();
             xInjectProfileButton();
             xInjectLightboxButton();
             xInjectGridCardButtons();

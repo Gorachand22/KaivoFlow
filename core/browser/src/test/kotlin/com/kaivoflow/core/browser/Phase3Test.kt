@@ -90,6 +90,15 @@ class Phase3Test {
         assertEquals("pa\"ss", PasswordCsv.parse(out).single().password)
     }
 
+    @Test fun `2-step keys travel in csv`() {
+        val bw = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,X,,,0,https://x.com,me,pw,JBSWY3DPEHPK3PXP\n,,login,Y,,,0,https://y.com,you,pw2,not a key!\n"
+        val rows = PasswordCsv.parse(bw)
+        assertEquals("JBSWY3DPEHPK3PXP", rows[0].totp)
+        assertEquals("", rows[1].totp)
+        val out = PasswordCsv.format(listOf(SavedLogin("1", "x.com", "me", "pw", totp = "JBSWY3DPEHPK3PXP")))
+        assertEquals("JBSWY3DPEHPK3PXP", PasswordCsv.parse(out).single().totp)
+    }
+
     // endregion
 
     // region Cookies

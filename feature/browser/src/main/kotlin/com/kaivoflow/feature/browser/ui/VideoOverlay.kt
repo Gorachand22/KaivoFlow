@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
@@ -105,6 +106,9 @@ internal fun VideoOverlay(
     var locked by remember { mutableStateOf(false) }
     var rate by remember { mutableFloatStateOf(1f) }
     var loop by remember { mutableStateOf(false) }
+    // A-B repeat: first tap marks A, second marks B (then it loops), third clears.
+    var abStart by remember { mutableStateOf<Float?>(null) }
+    var abEnd by remember { mutableStateOf<Float?>(null) }
     var muted by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var fit by remember { mutableStateOf("contain") }
@@ -227,6 +231,24 @@ internal fun VideoOverlay(
                     onCommand("v.playbackRate = $next;", ::sync); touch++
                 }
                 Tool(Icons.Rounded.Repeat, if (loop) "Loop on" else "Loop", colors.royalGold.takeIf { loop }) { onCommand("v.loop = !v.loop;", ::sync); touch++ }
+                Tool(
+                    Icons.Rounded.RepeatOne,
+                    when { abEnd != null -> "A-B ${clock(abStart ?: 0f)}–${clock(abEnd ?: 0f)}"; abStart != null -> "Set B"; else -> "A-B" },
+                    colors.royalGold.takeIf { abStart != null },
+                ) {
+                    val clear = "if (v.__kaivoAB) { v.removeEventListener('timeupdate', v.__kaivoAB); v.__kaivoAB = null; }"
+                    when {
+                        abStart == null -> { abStart = time; show(Icons.Rounded.RepeatOne, "A = ${clock(time)}") }
+                        abEnd == null && time > (abStart ?: 0f) + 0.5f -> {
+                            val a = abStart ?: 0f; abEnd = time
+                            onCommand("$clear v.__kaivoAB = function(){ if (v.currentTime >= $time || v.currentTime < ${a - 1f}) v.currentTime = $a; }; v.addEventListener('timeupdate', v.__kaivoAB); v.currentTime = $a;", ::sync)
+                            show(Icons.Rounded.RepeatOne, "Repeating ${clock(a)}–${clock(time)}")
+                        }
+                        abEnd == null -> show(Icons.Rounded.RepeatOne, "B must be after A")
+                        else -> { abStart = null; abEnd = null; onCommand(clear, ::sync); show(Icons.Rounded.RepeatOne, "A-B off") }
+                    }
+                    touch++
+                }
                 Tool(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, if (muted) "Muted" else "Sound", colors.velvetRose.takeIf { muted }) { onCommand("v.muted = !v.muted;", ::sync); touch++ }
                 Tool(Icons.Rounded.AspectRatio, when (fit) { "cover" -> "Crop"; "fill" -> "Stretch"; else -> "Fit" }) {
                     val next = when (fit) { "contain" -> "cover"; "cover" -> "fill"; else -> "contain" }

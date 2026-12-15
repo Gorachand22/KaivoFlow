@@ -1,5 +1,11 @@
 package com.kaivoflow.feature.browser
 
+import com.kaivoflow.feature.browser.reportBrokenSite
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.VerticalSplit
+import com.kaivoflow.feature.browser.explainRequest
 import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.Context
@@ -14,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kaivoflow.core.browser.CaptureFilter
@@ -24,6 +31,10 @@ import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.design.KaivoTheme
 import com.kaivoflow.feature.browser.ui.BrowserDialog
 import com.kaivoflow.feature.browser.ui.CapturedSheetContent
+import com.kaivoflow.feature.browser.ui.PluginsSheetContent
+import com.kaivoflow.feature.browser.ui.TorrentActions
+import com.kaivoflow.feature.browser.ui.TorrentsSheetContent
+import com.kaivoflow.feature.browser.ui.BearSheetContent
 import com.kaivoflow.feature.browser.ui.ClearDataSheetContent
 import com.kaivoflow.feature.browser.ui.DownloadActions
 import com.kaivoflow.feature.browser.ui.DownloadSheetContent
@@ -40,7 +51,6 @@ import com.kaivoflow.feature.browser.ui.PreviewSheetContent
 import com.kaivoflow.feature.browser.ui.ReaderSheetContent
 import com.kaivoflow.feature.browser.ui.TabActions
 import com.kaivoflow.feature.browser.ui.TabsSheetContent
-import com.kaivoflow.feature.browser.ui.UserScriptsSheetContent
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -73,6 +83,8 @@ internal fun BrowserSheets(
     val logins by viewModel.passwords.logins.collectAsStateWithLifecycle()
     val probes by viewModel.probes.collectAsStateWithLifecycle()
     val thumbs by viewModel.thumbs.collectAsStateWithLifecycle()
+    val watches by com.kaivoflow.feature.browser.data.PageWatches.all.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.kaivoflow.feature.browser.data.PageWatches.load(context) } }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val cookieFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
         uri?.let { u -> runCatching { context.contentResolver.openInputStream(u)?.use { it.readBytes().decodeToString() } }.getOrNull()?.let(viewModel::importCookies) }
@@ -111,6 +123,88 @@ internal fun BrowserSheets(
                 scrimColor = colors.canvasVoid.copy(alpha = 0.55f),
             ) {
                 val close = viewModel::dismissSheet
+                val menuExtras = com.kaivoflow.feature.browser.ui.MenuExtras(
+                    siteSettings = viewModel::openSitePanel,
+                    passwords = { viewModel.openSheet(BrowserSheet.Passwords) },
+                    pip = viewModel::requestPip,
+                    backgroundPlay = viewModel::toggleBackgroundPlay,
+                    screenshot = viewModel::screenshot,
+                    showQr = viewModel::showQr,
+                    scanQr = viewModel::scanQr,
+                    suggestPassword = viewModel::suggestPassword,
+                    importCookies = { close(); runCatching { cookieFile.launch("*/*") } },
+                    backgroundPlayOn = settings.backgroundPlay,
+                    devTools = { viewModel.openSheet(BrowserSheet.DevTools) },
+                    scriptAction = viewModel::runScriptAction,
+                    scriptsHere = viewModel.scriptsHere().size,
+                    floating = viewModel::openFloating,
+                    plugins = { viewModel.openSheet(BrowserSheet.Plugins) },
+                    bear = { viewModel.openBear() },
+                    hawk = viewModel::hawkStart,
+                    commands = { viewModel.openSheet(BrowserSheet.Commands) },
+                    watches = { viewModel.openSheet(BrowserSheet.Watches) },
+                    split = viewModel::openSplit,
+                    watchCount = watches.size,
+                )
+                val menuActions = MenuActions(
+                    back = { close(); viewModel.onBack() },
+                    forward = { close(); viewModel.goForward() },
+                    toggleBookmark = viewModel::toggleBookmark,
+                    reload = { close(); viewModel.reloadOrStop() },
+                    share = { close(); viewModel.share() },
+                    openSettings = { close(); onOpenSettings() },
+                    newTab = { close(); viewModel.newTab() },
+                    switchIncognito = { close(); viewModel.switchIncognito() },
+                    openTabs = { viewModel.openSheet(BrowserSheet.Tabs) },
+                    openDownloads = { viewModel.openSheet(BrowserSheet.Downloads) },
+                    openBookmarks = { viewModel.openSheet(BrowserSheet.Library(showHistory = false)) },
+                    openHistory = { viewModel.openSheet(BrowserSheet.Library(showHistory = true)) },
+                    find = viewModel::openFind,
+                    toggleDesktop = { close(); viewModel.toggleDesktopMode() },
+                    toggleBlockAds = { on -> viewModel.updateSettings { it.copy(blockAds = on) } },
+                    toggleSiteAdBlock = viewModel::toggleSiteAdBlock,
+                    toggleCapture = { on -> viewModel.updateSettings { it.copy(captureMedia = on) } },
+                    toggleJavaScript = viewModel::setJavaScript,
+                    toggleDark = { on -> viewModel.updateSettings { it.copy(darkPages = if (on) DarkPages.Always else DarkPages.Never) } },
+                    pageResources = { onResourcesMode(true); viewModel.setCaptureFilter(CaptureFilter()); viewModel.openSheet(BrowserSheet.Captured) },
+                    translate = { close(); viewModel.translatePage() },
+                    openInApp = { close(); viewModel.openInOtherApp() },
+                    copyLink = { close(); viewModel.copyLink() },
+                    copyAllLinks = { close(); viewModel.copyAllTabLinks() },
+                    cloneTab = { close(); viewModel.cloneTab() },
+                    addShortcut = { close(); viewModel.addShortcut() },
+                    print = {
+                        close()
+                        viewModel.printPage { web ->
+                            val pm = context.findActivity()?.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                            val name = page.title.ifBlank { "Page" }
+                            pm?.print(name, web.createPrintDocumentAdapter(name), PrintAttributes.Builder().build())
+                        }
+                    },
+                    viewSource = { close(); viewModel.viewSource() },
+                    clearData = { viewModel.openSheet(BrowserSheet.ClearData) },
+                    exitRemember = { close(); viewModel.exitBrowser(rememberTabs = true) },
+                    exit = { close(); viewModel.exitBrowser(rememberTabs = false) },
+                    toggleMask = { close(); viewModel.toggleMask() },
+                    toggleMaskSite = viewModel::toggleMaskForSite,
+                    grabFiles = viewModel::grabPageFiles,
+                    grabber = { viewModel.openSheet(BrowserSheet.Grabber) },
+                    reader = viewModel::openReader,
+                    scriptsTile = { viewModel.openSheet(BrowserSheet.Automation) },
+                    savePage = { viewModel.savePage(savedDir) },
+                    readLater = { viewModel.readLater(context.filesDir) },
+                    savedPages = { viewModel.openSheet(BrowserSheet.Library(showHistory = false, saved = true)) },
+                    bookmarkAll = viewModel::bookmarkAllTabs,
+                    clipboardLinks = {
+                        val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+                        viewModel.openLinksFromClipboard(clip?.getItemAt(0)?.coerceToText(context)?.toString())
+                    },
+                    addToHome = viewModel::addToHomeScreen,
+                    systemDownloads = {
+                        close()
+                        runCatching { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    },
+                )
                 when (sheet) {
                     BrowserSheet.Menu -> {
                         val tab = viewModel.currentTab
@@ -123,85 +217,8 @@ internal fun BrowserSheets(
                             captureCount = captureCount,
                             maskOn = viewModel.isMaskOn(),
                             activeDownloads = downloadTasks.count { it.status.isActive || it.status == com.kaivoflow.core.browser.DownloadStatus.Queued },
-                            extras = com.kaivoflow.feature.browser.ui.MenuExtras(
-                                siteSettings = viewModel::openSitePanel,
-                                passwords = { viewModel.openSheet(BrowserSheet.Passwords) },
-                                pip = viewModel::requestPip,
-                                backgroundPlay = viewModel::toggleBackgroundPlay,
-                                screenshot = viewModel::screenshot,
-                                showQr = viewModel::showQr,
-                                scanQr = viewModel::scanQr,
-                                suggestPassword = viewModel::suggestPassword,
-                                importCookies = { close(); runCatching { cookieFile.launch("*/*") } },
-                                backgroundPlayOn = settings.backgroundPlay,
-                                devTools = { viewModel.openSheet(BrowserSheet.DevTools) },
-                                automation = { viewModel.openSheet(BrowserSheet.Automation(0)) },
-                                scripts = { viewModel.openSheet(BrowserSheet.Automation(0)) },
-                                record = viewModel::startRecording,
-                                recordings = { viewModel.openSheet(BrowserSheet.Automation(1)) },
-                                scriptAction = viewModel::runScriptAction,
-                                scriptsHere = viewModel.scriptsHere().size,
-                                floating = viewModel::openFloating,
-                            ),
-                            actions = MenuActions(
-                                back = { close(); viewModel.onBack() },
-                                forward = { close(); viewModel.goForward() },
-                                toggleBookmark = viewModel::toggleBookmark,
-                                reload = { close(); viewModel.reloadOrStop() },
-                                share = { close(); viewModel.share() },
-                                openSettings = { close(); onOpenSettings() },
-                                newTab = { close(); viewModel.newTab() },
-                                switchIncognito = { close(); viewModel.switchIncognito() },
-                                openTabs = { viewModel.openSheet(BrowserSheet.Tabs) },
-                                openDownloads = { viewModel.openSheet(BrowserSheet.Downloads) },
-                                openBookmarks = { viewModel.openSheet(BrowserSheet.Library(showHistory = false)) },
-                                openHistory = { viewModel.openSheet(BrowserSheet.Library(showHistory = true)) },
-                                find = viewModel::openFind,
-                                toggleDesktop = { close(); viewModel.toggleDesktopMode() },
-                                toggleBlockAds = { on -> viewModel.updateSettings { it.copy(blockAds = on) } },
-                                toggleSiteAdBlock = viewModel::toggleSiteAdBlock,
-                                toggleCapture = { on -> viewModel.updateSettings { it.copy(captureMedia = on) } },
-                                toggleJavaScript = viewModel::setJavaScript,
-                                toggleDark = { on -> viewModel.updateSettings { it.copy(darkPages = if (on) DarkPages.Always else DarkPages.Never) } },
-                                pageResources = { onResourcesMode(true); viewModel.setCaptureFilter(CaptureFilter()); viewModel.openSheet(BrowserSheet.Captured) },
-                                translate = { close(); viewModel.translatePage() },
-                                openInApp = { close(); viewModel.openInOtherApp() },
-                                copyLink = { close(); viewModel.copyLink() },
-                                copyAllLinks = { close(); viewModel.copyAllTabLinks() },
-                                cloneTab = { close(); viewModel.cloneTab() },
-                                addShortcut = { close(); viewModel.addShortcut() },
-                                print = {
-                                    close()
-                                    viewModel.printPage { web ->
-                                        val pm = context.findActivity()?.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                                        val name = page.title.ifBlank { "Page" }
-                                        pm?.print(name, web.createPrintDocumentAdapter(name), PrintAttributes.Builder().build())
-                                    }
-                                },
-                                viewSource = { close(); viewModel.viewSource() },
-                                clearData = { viewModel.openSheet(BrowserSheet.ClearData) },
-                                exitRemember = { close(); viewModel.exitBrowser(rememberTabs = true) },
-                                exit = { close(); viewModel.exitBrowser(rememberTabs = false) },
-                                toggleMask = { close(); viewModel.toggleMask() },
-                                toggleMaskSite = viewModel::toggleMaskForSite,
-                                grabFiles = viewModel::grabPageFiles,
-                                grabber = { viewModel.openSheet(BrowserSheet.Grabber) },
-                                reader = viewModel::openReader,
-                                readAloud = viewModel::readAloud,
-                                savePage = { viewModel.savePage(savedDir) },
-                                savedPages = { viewModel.openSheet(BrowserSheet.Library(showHistory = false, saved = true)) },
-                                bookmarkAll = viewModel::bookmarkAllTabs,
-                                clipboardLinks = {
-                                    val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
-                                    viewModel.openLinksFromClipboard(clip?.getItemAt(0)?.coerceToText(context)?.toString())
-                                },
-                                addToHome = viewModel::addToHomeScreen,
-                                userScripts = { viewModel.openSheet(BrowserSheet.UserScripts) },
-                                systemDownloads = {
-                                    close()
-                                    runCatching { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                                },
-                            ),
+                            extras = menuExtras,
+                            actions = menuActions,
                         )
                     }
                     BrowserSheet.Tabs -> TabsSheetContent(
@@ -210,6 +227,9 @@ internal fun BrowserSheets(
                         startIncognito = incognito,
                         thumbs = thumbs,
                         startGroupId = remember { viewModel.groupToOpen.also { viewModel.groupToOpen = null } },
+                        live = viewModel.engine.liveIds.collectAsStateWithLifecycle().value,
+                        asList = settings.tabsAsList,
+                        onAsList = { on -> viewModel.updateSettings { it.copy(tabsAsList = on) } },
                         actions = TabActions(
                             select = { viewModel.selectTab(it); close() },
                             close = viewModel::closeTab,
@@ -226,6 +246,14 @@ internal fun BrowserSheets(
                             duplicate = { id -> pages[id]?.url?.let { viewModel.newTab(it, select = false, afterCurrent = true) } },
                             closeOthers = viewModel::closeOtherTabs,
                             reorder = viewModel::reorderTab,
+                            bookmarkGroup = viewModel::bookmarkGroup,
+                            copyGroupLinks = viewModel::copyGroupLinks,
+                            shareGroup = viewModel::shareGroup,
+                            sortGroup = viewModel::sortGroup,
+                            reloadGroup = viewModel::reloadGroup,
+                            duplicateGroup = viewModel::duplicateGroup,
+                            closeTabs = viewModel::closeTabs,
+                            bookmarkTabs = viewModel::bookmarkTabs,
                         ),
                     )
                     BrowserSheet.Captured -> CapturedSheetContent(
@@ -244,6 +272,8 @@ internal fun BrowserSheets(
                         onShare = { m -> viewModel.share(m.url, m.fileName) },
                         onRemove = { m -> viewModel.removeCapture(m.url) },
                         onClearAll = viewModel::clearCaptures,
+                        onBear = { viewModel.openBear() },
+                        onHawk = viewModel::hawkStart,
                     )
                     is BrowserSheet.Download -> DownloadSheetContent(
                         draft = sheet.draft,
@@ -280,6 +310,8 @@ internal fun BrowserSheets(
                             rename = { id, name -> val n = viewModel.downloadEngine.rename(id, name); viewModel.toast(if (n != null) "Renamed to $n" else "Couldn't rename") },
                             verify = { id, hash -> scope.launch { viewModel.toast(viewModel.downloadEngine.verify(id, hash)) } },
                             copyHash = { id -> scope.launch { viewModel.downloadEngine.digest(id, "SHA-256")?.let { copyText(context, it); viewModel.toast("SHA-256 copied") } ?: viewModel.toast("Couldn't read the file") } },
+                            convert = viewModel::convertDownload,
+                            openTorrents = { viewModel.openSheet(BrowserSheet.Torrents) },
                             extract = { id -> viewModel.toast("Extracting…"); scope.launch { viewModel.downloadEngine.extract(id).onSuccess { (f, n) -> viewModel.toast("$n files extracted to $f") }.onFailure { viewModel.toast(it.message ?: "Couldn't extract") } } },
                         ),
                     )
@@ -302,13 +334,53 @@ internal fun BrowserSheets(
                         userAgent = viewModel.currentTab?.let { viewModel.engine.peek(it.id)?.settings?.userAgentString },
                         onOpenInTab = { close(); viewModel.newTab(sheet.url, afterCurrent = true) },
                     )
-                    is BrowserSheet.Reader -> ReaderSheetContent(sheet.article) { text -> viewModel.speakText(text) }
-                    BrowserSheet.UserScripts -> UserScriptsSheetContent(
-                        scripts = settings.userScripts,
-                        onSave = { s -> viewModel.updateSettings { st -> st.copy(userScripts = st.userScripts.filterNot { it.id == s.id } + s) } },
-                        onDelete = { id -> viewModel.updateSettings { st -> st.copy(userScripts = st.userScripts.filterNot { it.id == id }) } },
-                        onToggle = { id, on -> viewModel.updateSettings { st -> st.copy(userScripts = st.userScripts.map { if (it.id == id) it.copy(enabled = on) else it }) } },
+                    is BrowserSheet.Reader -> ReaderSheetContent(sheet.article)
+                    BrowserSheet.Commands -> com.kaivoflow.feature.browser.ui.CommandPaletteContent(
+                        commands = remember(menuActions, menuExtras) {
+                            com.kaivoflow.feature.browser.ui.browserCommands(
+                                menuActions, menuExtras,
+                                listOf(
+                                    com.kaivoflow.feature.browser.ui.Command("Privacy check", "Privacy", androidx.compose.material.icons.Icons.Rounded.Fingerprint, "fingerprint score") { viewModel.openSheet(BrowserSheet.PrivacyCheck) },
+                                    com.kaivoflow.feature.browser.ui.Command("Hide something on this page", "Privacy", androidx.compose.material.icons.Icons.Rounded.Block, "element picker ad", viewModel::pickElementToHide),
+                                    com.kaivoflow.feature.browser.ui.Command("Watch this page for changes", "Tools", androidx.compose.material.icons.Icons.Rounded.NotificationsActive, "monitor price alert") { viewModel.openSheet(BrowserSheet.Watches) },
+                                    com.kaivoflow.feature.browser.ui.Command("Split screen", "Tabs", androidx.compose.material.icons.Icons.Rounded.VerticalSplit, "two pages side", viewModel::openSplit),
+                                ),
+                            )
+                        },
+                        onRun = { c -> close(); c.run() },
                     )
+                    BrowserSheet.Watches -> {
+                        LaunchedEffect(Unit) { com.kaivoflow.feature.browser.data.PageWatches.markSeen(context) }
+                        com.kaivoflow.feature.browser.ui.WatchesContent(
+                            pageUrl = page.url.takeIf { !page.isStartPage },
+                            pageTitle = page.title,
+                            watches = watches,
+                            actions = com.kaivoflow.feature.browser.ui.WatchActions(
+                                add = { focus, every ->
+                                    com.kaivoflow.feature.browser.data.PageWatches.add(context, page.url, page.title, focus, every)
+                                    viewModel.toast("Watching. You'll get a notification when it changes")
+                                },
+                                remove = { id -> com.kaivoflow.feature.browser.data.PageWatches.remove(context, id) },
+                                open = { url -> close(); viewModel.newTab(url, afterCurrent = true) },
+                                checkNow = { com.kaivoflow.feature.browser.data.PageWatches.checkNow(context); viewModel.toast("Checking now…") },
+                            ),
+                        )
+                    }
+                    BrowserSheet.PrivacyCheck -> com.kaivoflow.feature.browser.ui.PrivacyCheckContent(UrlResolver.hostOf(page.url), page.url, settings, viewModel::privacyCheck)
+                    BrowserSheet.Plugins -> PluginsSheetContent(onOpenBear = { viewModel.openBear() }, onOpenTorrents = { viewModel.openSheet(BrowserSheet.Torrents) })
+                    BrowserSheet.Torrents -> TorrentsSheetContent(
+                        items = viewModel.torrents.items.collectAsStateWithLifecycle().value,
+                        installed = viewModel.torrents.installed,
+                        actions = TorrentActions(
+                            add = viewModel::addMagnet,
+                            pause = { viewModel.torrents.pause(it) },
+                            resume = { viewModel.torrents.resume(it) },
+                            remove = { h, files -> viewModel.torrents.remove(h, files) },
+                            pauseAll = { viewModel.torrents.pauseAll() },
+                            installPlugin = { viewModel.openSheet(BrowserSheet.Plugins) },
+                        ),
+                    )
+                    is BrowserSheet.Bear -> BearSheetContent(sheet.context, onOpenPlugins = { viewModel.openSheet(BrowserSheet.Plugins) }, onDone = {})
                     BrowserSheet.Grabber -> GrabberSheetContent(
                         onGrab = { urls -> grabbing = true; viewModel.grabUrls(urls) { grabbing = false } },
                         onGrabThisPage = viewModel::grabPageFiles,
@@ -325,6 +397,15 @@ internal fun BrowserSheets(
                         startWithSaved = sheet.saved,
                         savedPages = savedDir.listFiles()?.filter { it.extension == "mht" }.orEmpty(),
                         onDeleteSaved = { f -> f.delete(); viewModel.openSheet(BrowserSheet.Library(showHistory = false, saved = true)) },
+                        historyRows = viewModel.historyRows.collectAsStateWithLifecycle().value,
+                        historyQuery = viewModel.historyQuery.collectAsStateWithLifecycle().value,
+                        onHistoryQuery = viewModel::searchHistory,
+                        onLoadMoreHistory = viewModel::loadMoreHistory,
+                        startWithReadLater = sheet.readLater,
+                        readLater = viewModel.readLaterList.collectAsStateWithLifecycle().value,
+                        onOpenReadLater = { r -> close(); viewModel.openReadLater(context, r.url, r.archive) },
+                        onSetRead = viewModel::setReadLaterRead,
+                        onRemoveReadLater = viewModel::removeReadLater,
                     )
                     BrowserSheet.ClearData -> ClearDataSheetContent(viewModel::clearBrowsingData)
                     is BrowserSheet.Site -> com.kaivoflow.feature.browser.ui.SitePanelContent(
@@ -342,6 +423,13 @@ internal fun BrowserSheets(
                             exportCookies = { viewModel.exportSiteCookies(sheet.host) },
                             reset = { viewModel.resetSite(sheet.host) },
                             passwords = { viewModel.openSheet(BrowserSheet.Passwords) },
+                            blockedUrls = { viewModel.devTabId()?.let { id -> com.kaivoflow.feature.browser.engine.DevLog.network(id).filter { it.blocked }.map { it.url } }.orEmpty() },
+                            filterLists = { close(); com.kaivoflow.feature.browser.settings.BrowserSettingsNav.open("filters"); onOpenSettings() },
+                            globalSettings = { close(); com.kaivoflow.feature.browser.settings.BrowserSettingsNav.open("adblock"); onOpenSettings() },
+                            privacyCheck = { viewModel.openSheet(BrowserSheet.PrivacyCheck) },
+                            explainBlock = { u -> viewModel.explainRequest(u).rule },
+                            hideElement = viewModel::pickElementToHide,
+                            reportBroken = { viewModel.reportBrokenSite(sheet.host) },
                         ),
                     )
                     BrowserSheet.Passwords -> com.kaivoflow.feature.browser.ui.PasswordsContent(
@@ -353,6 +441,8 @@ internal fun BrowserSheets(
                             save = viewModel.passwords::update,
                             add = viewModel.passwords::save,
                             delete = { id -> viewModel.passwords.delete(id); viewModel.toast("Password deleted") },
+                            addWithTotp = viewModel.passwords::add,
+                            checkLeaks = { list, done -> viewModel.checkLeaks(list, done) },
                         ),
                     )
                     is BrowserSheet.SavePassword -> com.kaivoflow.feature.browser.ui.SavePasswordContent(
@@ -362,7 +452,7 @@ internal fun BrowserSheets(
                         onDismiss = close,
                     )
                     BrowserSheet.DevTools -> com.kaivoflow.feature.browser.ui.DevToolsContent(viewModel, page, context)
-                    is BrowserSheet.Automation -> com.kaivoflow.feature.browser.ui.AutomationContent(viewModel, page, sheet.tab, context)
+                    BrowserSheet.Automation -> com.kaivoflow.feature.browser.ui.AutomationContent(viewModel, page, context)
                     is BrowserSheet.Qr -> com.kaivoflow.feature.browser.ui.QrSheetContent(
                         text = sheet.text, title = sheet.title,
                         onShare = { shareQr(context, sheet.text) },

@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kaivoflow.core.browser.TabsState
 import com.kaivoflow.core.browser.UrlResolver
-import com.kaivoflow.core.browser.UserScript
 import com.kaivoflow.core.design.KaivoTheme
 import com.kaivoflow.feature.browser.ReaderArticle
 import org.json.JSONObject
@@ -112,7 +111,7 @@ internal fun PreviewSheetContent(url: String, blockImages: Boolean, userAgent: S
 /** Reader mode: the article alone, in a calm typeface, with adjustable size and theme. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun ReaderSheetContent(article: ReaderArticle, onSpeak: (String) -> Unit) {
+internal fun ReaderSheetContent(article: ReaderArticle) {
     val colors = KaivoTheme.colors
     var size by rememberSaveable { mutableIntStateOf(18) }
     var light by rememberSaveable { mutableStateOf(false) }
@@ -125,8 +124,6 @@ internal fun ReaderSheetContent(article: ReaderArticle, onSpeak: (String) -> Uni
             BrowserIconButton(Icons.Rounded.TextDecrease, "Smaller text", { size = (size - 2).coerceAtLeast(12) })
             BrowserIconButton(Icons.Rounded.TextIncrease, "Larger text", { size = (size + 2).coerceAtMost(32) })
             Pill(if (light) "Light" else "Dark", light, { light = !light })
-            Spacer(Modifier.width(6.dp))
-            Pill("Listen", false, { onSpeak(article.blocks.filter { it.first != "img" }.joinToString("\n") { it.second }) })
         }
         AndroidView(
             factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = false; setBackgroundColor(android.graphics.Color.TRANSPARENT) } },
@@ -161,64 +158,6 @@ private fun readerHtml(a: ReaderArticle, size: Int, light: Boolean): String {
         img{max-width:100%;border-radius:12px;margin:12px 0}blockquote{border-left:3px solid #d9a441;margin:1em 0;padding-left:14px;color:$muted}
         pre{white-space:pre-wrap;font-size:.8em;background:rgba(127,127,127,.12);padding:12px;border-radius:10px}a{color:#d9a441}</style></head>
         <body><div class="site">${esc(a.site)}</div><h1>${esc(a.title)}</h1>$body</body></html>"""
-}
-
-/** User scripts: add, switch on/off, edit, delete. */
-@Composable
-internal fun UserScriptsSheetContent(scripts: List<UserScript>, onSave: (UserScript) -> Unit, onDelete: (String) -> Unit, onToggle: (String, Boolean) -> Unit) {
-    val colors = KaivoTheme.colors
-    var editing by remember { mutableStateOf<UserScript?>(null) }
-    var code by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).navigationBarsPadding()) {
-        SheetTitle("User scripts", "JavaScript that runs on the sites you choose. Paste Tampermonkey/Greasemonkey scripts as they are.") {
-            BrowserIconButton(Icons.Rounded.Add, "New script", {
-                editing = UserScript(java.util.UUID.randomUUID().toString(), "New script", "")
-                code = "// ==UserScript==\n// @name   My script\n// @match  *://*.example.com/*\n// ==/UserScript==\n\n"
-            }, tint = colors.royalGold)
-        }
-        val e = editing
-        if (e != null) {
-            Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                BasicTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    textStyle = TextStyle(color = colors.inkPrimary, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
-                    cursorBrush = SolidColor(colors.royalGold),
-                    modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp)).background(colors.surfaceElevated).padding(12.dp),
-                )
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Cancel", color = colors.inkSecondary, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { editing = null }.padding(12.dp))
-                    Spacer(Modifier.weight(1f))
-                    Text("Save", color = Color.Black, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(colors.royalGold).clickable {
-                        onSave(UserScript.fromSource(e.id, code, e.name).copy(enabled = e.enabled)); editing = null
-                    }.padding(horizontal = 20.dp, vertical = 12.dp))
-                }
-            }
-        } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-                if (scripts.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text("No scripts yet. Tap + to add one.", color = colors.inkSecondary)
-                    }
-                }
-                scripts.forEach { s ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(colors.surfaceCard).clickable { editing = s; code = s.code }.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Code, null, tint = colors.royalGold)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(s.name, color = colors.inkPrimary, style = MaterialTheme.typography.bodyLarge)
-                            Text(s.matches.joinToString(", ") + if (s.runAtStart) " · at start" else "", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Switch(s.enabled, { onToggle(s.id, it) }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = colors.royalGold))
-                        BrowserIconButton(Icons.Rounded.Delete, "Delete", { onDelete(s.id) }, tint = colors.inkMuted, size = 40)
-                    }
-                }
-            }
-        }
-    }
 }
 
 /** Grabber: paste page addresses, the browser fetches them and lists every file they link to. */
@@ -265,19 +204,4 @@ internal fun GroupPickerSheetContent(tabs: TabsState, incognito: Boolean, onPick
     }
 }
 
-/** Small floating bar while the page is being read aloud. */
-@Composable
-internal fun ReadAloudBar(onStop: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = KaivoTheme.colors
-    Row(
-        modifier.clip(RoundedCornerShape(50)).background(colors.surfaceElevated).border(1.dp, colors.royalGold, RoundedCornerShape(50)).padding(start = 16.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(colors.royalGold))
-        Spacer(Modifier.width(8.dp))
-        Text("Reading aloud", color = colors.inkPrimary, style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.width(4.dp))
-        Text("Stop", color = colors.royalGold, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onStop).padding(12.dp))
-    }
-}
 

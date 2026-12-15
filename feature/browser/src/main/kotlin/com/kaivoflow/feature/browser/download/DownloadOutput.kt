@@ -7,8 +7,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.system.Os
 import java.io.Closeable
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -21,7 +23,22 @@ import java.nio.channels.FileChannel
 internal class DownloadOutput private constructor(
     private val channel: FileChannel,
     private val closeable: Closeable,
+    private val fd: FileDescriptor,
 ) : Closeable {
+
+    /**
+     * Reserves the whole file on storage before any byte arrives, so parts writing far apart never wait for the
+     * file system to grow the file, and a full disk is found now instead of at 90%. Uses fallocate (one call,
+     * real blocks); a file system without it still gets the final length.
+     */
+    fun preallocate(size: Long) {
+        if (size <= 0 || channel.size() >= size) return
+        val reserved = runCatching { Os.posix_fallocate(fd, 0, size) }.isSuccess
+        if (!reserved) runCatching { Os.ftruncate(fd, size) }.onFailure {
+            // Last resort: writing the final byte gives the file its length.
+            write(size - 1, ByteArray(1), 1)
+        }
+    }
 
     /** Thread-safe positional write (FileChannel.write(buffer, position) does not move a shared cursor). */
     fun write(position: Long, data: ByteArray, length: Int) {
@@ -47,7 +64,10 @@ internal class DownloadOutput private constructor(
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, mime?.takeIf { it.contains('/') && !it.endsWith("*") } ?: "application/octet-stream")
+                    // MediaStore adds the extension of the type it is given ("x.m4a" + audio/mp4 → "x.m4a.mp4",
+                    // "x.srt" + text/plain → "x.srt.txt"), so the name's own extension decides the type when Android knows it.
+                    val byName = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+                    put(MediaStore.Downloads.MIME_TYPE, byName ?: mime?.takeIf { it.contains('/') && !it.endsWith("*") } ?: "application/octet-stream")
                     put(MediaStore.Downloads.RELATIVE_PATH, relative)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
@@ -77,10 +97,10 @@ internal class DownloadOutput private constructor(
             if (contentUri != null) {
                 val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(Uri.parse(contentUri), "rw") ?: error("File is gone")
                 val stream = FileOutputStream(pfd.fileDescriptor)
-                return DownloadOutput(stream.channel, Closeable { runCatching { stream.close() }; pfd.close() })
+                return DownloadOutput(stream.channel, Closeable { runCatching { stream.close() }; pfd.close() }, pfd.fileDescriptor)
             }
             val raf = RandomAccessFile(File(path ?: error("No destination")), "rw")
-            return DownloadOutput(raf.channel, raf)
+            return DownloadOutput(raf.channel, raf, raf.fd)
         }
 
         fun exists(context: Context, contentUri: String?, path: String?): Boolean = when {
@@ -94,6 +114,9 @@ internal class DownloadOutput private constructor(
             val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
             runCatching { context.contentResolver.update(Uri.parse(contentUri), values, null, null) }
         }
+
+        /** Free bytes on the shared storage downloads go to. */
+        fun freeBytes(): Long = runCatching { android.os.StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
 
         fun delete(context: Context, contentUri: String?, path: String?) {
             contentUri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }

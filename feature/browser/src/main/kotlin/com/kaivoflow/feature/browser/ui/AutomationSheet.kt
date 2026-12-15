@@ -1,6 +1,8 @@
 package com.kaivoflow.feature.browser.ui
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -29,12 +31,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,33 +46,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileOpen
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Nightlight
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,138 +86,451 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
-import com.kaivoflow.core.browser.Recording
-import com.kaivoflow.core.browser.RecordingRules
-import com.kaivoflow.core.browser.RpaAction
-import com.kaivoflow.core.browser.RpaSchedule
-import com.kaivoflow.core.browser.RpaStep
-import com.kaivoflow.core.browser.ScheduleKind
 import com.kaivoflow.core.browser.ScriptHeader
+import com.kaivoflow.core.browser.ScriptRules
 import com.kaivoflow.core.browser.SiteScript
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.design.KaivoTheme
 import com.kaivoflow.feature.browser.BrowserViewModel
 import com.kaivoflow.feature.browser.PageState
-import com.kaivoflow.feature.browser.automation.RunState
-import java.text.DateFormat
-import java.util.Date
+import com.kaivoflow.feature.browser.scripts.ScriptHost
+import com.kaivoflow.feature.browser.scripts.ScriptStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** What the last install did: problems (nothing was installed) or notes (installed, with parts that won't run). */
+private data class InstallOutcome(val title: String, val problems: List<String>, val notes: List<String>)
+
+/** The frosted card every group on this screen sits in. */
+private fun Modifier.glass(colors: com.kaivoflow.core.design.KaivoColorScheme, radius: Int = 18, accent: Color? = null): Modifier =
+    clip(RoundedCornerShape(radius.dp))
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.02f))))
+        .background(colors.surfaceCard.copy(alpha = 0.55f))
+        .border(1.dp, accent ?: Color.White.copy(alpha = 0.08f), RoundedCornerShape(radius.dp))
 
 /**
- * The automation hub inside the browser: site scripts (downloaders and tools that run on matching sites, including
- * Chrome-extension content scripts) and recorded automations with their schedules.
+ * Scripts: downloaders and tools that run on matching websites. A single `.js` file, a folder (or `.zip`) of them, or
+ * a script pack with manifest.json — the bundled X / Instagram / Reddit downloader is one — all live in one list, each
+ * with its own switch. Everything added is checked by [ScriptRules] first and refused with plain reasons when wrong.
  */
 @Composable
-internal fun AutomationContent(viewModel: BrowserViewModel, page: PageState, startTab: Int, context: Context) {
-    var tab by remember { mutableIntStateOf(startTab) }
-    var editingScript by remember { mutableStateOf<SiteScript?>(null) }
-    var editingRec by remember { mutableStateOf<String?>(null) }
+internal fun AutomationContent(viewModel: BrowserViewModel, page: PageState, context: Context) {
+    var editing by remember { mutableStateOf<SiteScript?>(null) }
+    var guide by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).navigationBarsPadding()) {
         AnimatedContent(
-            targetState = Triple(tab, editingScript?.id, editingRec),
+            targetState = editing?.id to guide,
             transitionSpec = { (slideInHorizontally { it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut()) },
-            label = "automation",
-        ) { (t, scriptId, recId) ->
+            label = "scripts",
+        ) { (scriptId, showGuide) ->
             when {
-                scriptId != null -> editingScript?.let { s -> ScriptEditor(viewModel, s) { editingScript = null } }
-                recId != null -> RecordingEditor(viewModel, recId) { editingRec = null }
-                else -> Column {
-                    SheetTitle("Automation", "Scripts and recordings for the browser")
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill("Site scripts", t == 0, { tab = 0 }, icon = Icons.Rounded.Code)
-                        Pill("Recordings", t == 1, { tab = 1 }, icon = Icons.Rounded.SmartToy)
-                    }
-                    if (t == 0) ScriptsTab(viewModel, page, context) { editingScript = it }
-                    else RecordingsTab(viewModel) { editingRec = it }
-                }
+                showGuide -> ScriptGuide { guide = false }
+                scriptId != null -> editing?.let { s -> ScriptEditor(viewModel, s) { editing = null } }
+                else -> ScriptsHome(viewModel, page, context, onEdit = { editing = it }, onGuide = { guide = true })
             }
         }
     }
 }
 
-// region Scripts
+// region Home
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScriptsTab(viewModel: BrowserViewModel, page: PageState, context: Context, onEdit: (SiteScript) -> Unit) {
+private fun ScriptsHome(viewModel: BrowserViewModel, page: PageState, context: Context, onEdit: (SiteScript) -> Unit, onGuide: () -> Unit) {
     val colors = KaivoTheme.colors
     val store = viewModel.scriptHost.store
     val scripts by store.scripts.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     var askUrl by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<InstallOutcome?>(null) }
+    val packs = scripts.filter { it.pack.isNotBlank() }.groupBy { it.pack }
+    val singles = scripts.filter { it.pack.isBlank() }
     val here = scripts.filter { it.appliesTo(page.url) }
-    fun install(block: () -> String) = runCatching(block).onSuccess { viewModel.toast(it); viewModel.reloadForScripts() }.onFailure { viewModel.toast(it.message ?: "Couldn't install") }
+
+    /** Runs an install off the main thread and reports it: a toast when clean, a dialog with reasons or notes otherwise. */
+    fun install(block: () -> ScriptStore.Installed) {
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching(block) }
+            busy = false
+            r.onSuccess { done ->
+                viewModel.reloadForScripts()
+                val first = done.scripts.firstOrNull()
+                val label = when {
+                    first == null -> "nothing new"
+                    first.pack.isNotBlank() -> first.pack
+                    done.scripts.size > 1 -> "${done.scripts.size} scripts"
+                    else -> first.name
+                }
+                if (done.notes.isEmpty()) viewModel.toast("Added $label") else outcome = InstallOutcome("Added $label", emptyList(), done.notes)
+            }.onFailure { e ->
+                outcome = InstallOutcome("Couldn't add this", (e as? ScriptRules.Rejected)?.report?.problems ?: listOf(e.message ?: "Unknown error"), emptyList())
+            }
+        }
+    }
     val pickJs = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        install { val code = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }; "Installed " + store.addCode(code, uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Script", "file").name }
+        install {
+            val name = displayName(context, uri) ?: "script.js"
+            val bytes = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            if (name.endsWith(".zip", true)) store.installZip(bytes, "zip") else store.importScript(bytes.decodeToString(), name, "file")
+        }
     }
     val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        install { val list = store.installZip(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }); "Installed ${list.firstOrNull()?.pack ?: "extension"}: ${list.size} site scripts" }
+        install { store.installZip(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
     }
-    if (askUrl) TextAskDialog("Install from address", "", "https://…/script.user.js", "Install", { askUrl = false }) { url ->
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        install { store.installFolder(uri) }
+    }
+    if (askUrl) TextAskDialog("Add a script from a link", "", "https://…/script.user.js  or  …/scripts.zip", "Add", { askUrl = false }) { url ->
         askUrl = false
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launchInstall(url, store) { msg -> android.os.Handler(android.os.Looper.getMainLooper()).post { viewModel.toast(msg); viewModel.reloadForScripts() } }
+        install {
+            val bytes = fetchLimited(url)
+            if (url.substringBefore('?').endsWith(".zip", true)) store.installZip(bytes, "url:$url")
+            else store.importScript(bytes.decodeToString(), url.substringBefore('?').substringAfterLast('/').ifBlank { "script.js" }, "url:$url")
+        }
     }
+    outcome?.let { InstallDialog(it, onGuide = { outcome = null; onGuide() }) { outcome = null } }
 
-    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(listOf(colors.royalGold.copy(alpha = 0.18f), colors.imperialAmethyst.copy(alpha = 0.12f)))).padding(14.dp)) {
-                Text(if (here.isEmpty()) "No script runs on this page" else "${here.size} script(s) active on ${UrlResolver.hostOf(page.url) ?: "this page"}", color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall)
-                Text("Scripts live outside the app: when a site changes, edit the script instead of waiting for an update. Chrome-extension scripts run as they are.", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
-                if (here.isNotEmpty()) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Run main action", true, viewModel::runScriptAction, icon = Icons.Rounded.PlayArrow)
-                    Pill("Reload page", false, viewModel::reloadForScripts)
+            SheetTitle("Scripts", "Downloaders and tools that run on the sites you choose") {
+                BrowserIconButton(Icons.Rounded.Info, "How scripts work", onGuide, tint = colors.royalGold)
+            }
+        }
+        item { HereCard(here.size, UrlResolver.hostOf(page.url), viewModel) }
+        item {
+            Column(Modifier.fillMaxWidth().glass(colors)) {
+                ToggleRow("Run scripts", if (settings.siteScriptsEnabled) "On — each script also has its own switch" else "Off — no script runs on any site", settings.siteScriptsEnabled, { v -> viewModel.updateSettings { it.copy(siteScriptsEnabled = v) }; viewModel.reloadForScripts() }, icon = Icons.Rounded.PowerSettingsNew)
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().glass(colors).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Add a script", color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Script file", false, { runCatching { pickJs.launch("*/*") } }, icon = Icons.Rounded.FileOpen)
+                    Pill("Folder", false, { runCatching { pickFolder.launch(null) } }, icon = Icons.Rounded.FolderOpen)
+                    Pill(".zip", false, { runCatching { pickZip.launch("application/zip") } }, icon = Icons.Rounded.Archive)
+                    Pill("From a link", false, { askUrl = true }, icon = Icons.Rounded.Link)
+                    Pill("Write one", false, { onEdit(store.addCode(ScriptHeader.template(UrlResolver.hostOf(page.url)), "My script")) }, icon = Icons.Rounded.Add)
+                    if (!store.hasPack(ScriptHost.SOCIAL_PACK)) Pill("Social downloader", false, { install { store.installAssetPack(ScriptHost.SOCIAL_PACK) } }, icon = Icons.Rounded.CloudDownload)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.royalGold.copy(alpha = 0.08f)).clickable(onClick = onGuide).padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Info, null, tint = colors.royalGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("A script runs only if it follows the rules. Read them before you build one.", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text("Rules", color = colors.royalGold, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                }
+                if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)), color = colors.royalGold, trackColor = colors.surfaceElevated)
+            }
+        }
+        item {
+            Text("Installed · ${scripts.size}", color = colors.inkSecondary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+        }
+        if (scripts.isEmpty()) item { EmptyHint("No scripts yet", "Add a .js file, a folder or a .zip. Tap Rules to see what a script needs.") }
+        packs.forEach { (pack, list) ->
+            item(key = "pack-$pack") {
+                ScriptGroup(
+                    title = pack,
+                    subtitle = listOfNotNull("v${list.first().version}", if (list.first().source.startsWith("pack:")) "Built in" else "Script pack", "${list.size} script${if (list.size == 1) "" else "s"}").joinToString(" · "),
+                    icon = Icons.Rounded.Inventory2,
+                    scripts = list, here = here,
+                    onAll = { on -> list.forEach { store.setEnabled(it.id, on) }; viewModel.reloadForScripts() },
+                    onToggle = { s, on -> store.setEnabled(s.id, on); viewModel.reloadForScripts() },
+                    onEdit = onEdit,
+                    onRemove = { list.forEach { store.delete(it.id) }; viewModel.reloadForScripts(); viewModel.toast("Removed $pack") },
+                )
+            }
+        }
+        if (singles.isNotEmpty()) item(key = "singles") {
+            ScriptGroup(
+                title = "Your scripts", subtitle = "${singles.size} script${if (singles.size == 1) "" else "s"} · tap one to edit", icon = Icons.Rounded.Code,
+                scripts = singles, here = here,
+                onAll = { on -> singles.forEach { store.setEnabled(it.id, on) }; viewModel.reloadForScripts() },
+                onToggle = { s, on -> store.setEnabled(s.id, on); viewModel.reloadForScripts() },
+                onEdit = onEdit, onRemove = null,
+            )
+        }
+        item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun HereCard(count: Int, host: String?, viewModel: BrowserViewModel) {
+    val colors = KaivoTheme.colors
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Brush.linearGradient(listOf(colors.royalGold.copy(alpha = 0.16f), colors.imperialAmethyst.copy(alpha = 0.12f))))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp)).padding(14.dp),
+    ) {
+        Text(if (count == 0) "Nothing runs on this page" else "$count running on ${host ?: "this page"}", color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("Scripts live outside the app: when a site changes, edit the script instead of waiting for an update.", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
+        if (count > 0) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Run main action", true, viewModel::runScriptAction, icon = Icons.Rounded.PlayArrow)
+            Pill("Reload page", false, viewModel::reloadForScripts, icon = Icons.Rounded.Refresh)
+        }
+    }
+}
+
+/** One glass card: a pack (or "Your scripts") with a switch for all of them, then each script with its own switch. */
+@Composable
+private fun ScriptGroup(
+    title: String, subtitle: String, icon: ImageVector, scripts: List<SiteScript>, here: List<SiteScript>,
+    onAll: (Boolean) -> Unit, onToggle: (SiteScript, Boolean) -> Unit, onEdit: (SiteScript) -> Unit, onRemove: (() -> Unit)?,
+) {
+    val colors = KaivoTheme.colors
+    var confirm by remember { mutableStateOf(false) }
+    if (confirm && onRemove != null) BrowserDialog("Remove $title?", "Its ${scripts.size} script(s) and saved data are removed from this phone.", "Remove", "Keep", onConfirm = { confirm = false; onRemove() }, onDismiss = { confirm = false }, danger = true)
+    val anyOn = scripts.any { it.enabled }
+    Column(Modifier.fillMaxWidth().glass(colors, accent = if (scripts.any { it in here && it.enabled }) colors.royalGold.copy(alpha = 0.45f) else null)) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(listOf(colors.royalGold.copy(alpha = 0.22f), colors.imperialAmethyst.copy(alpha = 0.18f)))), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = colors.royalGold, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (onRemove != null) BrowserIconButton(Icons.Rounded.Delete, "Remove $title", { confirm = true }, tint = colors.inkSecondary, size = 40)
+            if (scripts.size > 1) GlassSwitch(anyOn, onAll)
+        }
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+        scripts.forEach { s -> ScriptRow(s, s in here, onToggle = { on -> onToggle(s, on) }, onEdit = { onEdit(s) }) }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun GlassSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = KaivoTheme.colors
+    androidx.compose.material3.Switch(
+        checked = checked, onCheckedChange = onChange,
+        colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedThumbColor = Color.Black, checkedTrackColor = colors.royalGold,
+            uncheckedThumbColor = colors.inkSecondary, uncheckedTrackColor = colors.surfaceElevated, uncheckedBorderColor = colors.hairline,
+        ),
+    )
+}
+
+@Composable
+private fun EmptyHint(title: String, text: String) {
+    val colors = KaivoTheme.colors
+    Column(Modifier.fillMaxWidth().glass(colors, 16).padding(16.dp)) {
+        Text(title, color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall)
+        Text(text, color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** The reasons an install was refused, or what was skipped in one that worked. */
+@Composable
+private fun InstallDialog(o: InstallOutcome, onGuide: () -> Unit, onDismiss: () -> Unit) {
+    val colors = KaivoTheme.colors
+    val failed = o.problems.isNotEmpty()
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceElevated,
+        icon = { Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle, null, tint = if (failed) colors.statusError else colors.statusSuccess) },
+        title = { Text(o.title, color = colors.inkPrimary) },
+        text = {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (failed) "Nothing was added. Fix this and try again:" else "Added. A few parts won't run on a phone:", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
+                (o.problems.ifEmpty { o.notes }).forEach { line ->
+                    Row {
+                        Box(Modifier.padding(top = 7.dp).size(6.dp).clip(CircleShape).background(if (failed) colors.statusError else colors.royalGold))
+                        Spacer(Modifier.width(10.dp))
+                        Text(line, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("OK", color = colors.royalGold, fontWeight = FontWeight.Bold) } },
+        dismissButton = if (failed) ({ androidx.compose.material3.TextButton(onClick = onGuide) { Text("See the rules", color = colors.inkSecondary) } }) else null,
+    )
+}
+
+private fun displayName(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+}.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+
+// endregion
+
+// region Guide
+
+/** The rules a script must follow to be found and run, in plain words with examples to copy. */
+@Composable
+private fun ScriptGuide(onBack: () -> Unit) {
+    val colors = KaivoTheme.colors
+    Column(Modifier.fillMaxWidth().fillMaxHeight()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            BrowserIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
+            Text("How scripts work", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
         }
-        item {
-            ToggleRow("Run site scripts", "Turn every script off at once", settings.siteScriptsEnabled, { v -> viewModel.updateSettings { it.copy(siteScriptsEnabled = v) } })
-            FlowRow(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("New script", false, { onEdit(store.addCode(ScriptHeader.template(UrlResolver.hostOf(page.url)), "My script")) }, icon = Icons.Rounded.Add)
-                Pill(".js file", false, { runCatching { pickJs.launch("*/*") } }, icon = Icons.Rounded.FileOpen)
-                Pill("Extension .zip", false, { runCatching { pickZip.launch("application/zip") } }, icon = Icons.Rounded.Archive)
-                Pill("From address", false, { askUrl = true }, icon = Icons.Rounded.CloudDownload)
-                if (!store.hasPack(com.kaivoflow.feature.browser.scripts.ScriptHost.SOCIAL_PACK)) Pill("Social downloader", false, { install { "Installed ${store.installAssetPack(com.kaivoflow.feature.browser.scripts.ScriptHost.SOCIAL_PACK).size} downloader scripts" } }, icon = Icons.Rounded.CloudDownload)
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            GuideText("Read this before you build a script. KaivoFlow checks everything you add; if a rule is broken it tells you exactly what to fix and adds nothing.")
+
+            GuideCard(Icons.Rounded.CheckCircle, "When a script runs", null) {
+                GuideStep(1, "It has a header with @name and at least one @match (or, in a pack, manifest.json lists it).")
+                GuideStep(2, "The page address matches one of its @match patterns.")
+                GuideStep(3, "\"Run scripts\" is on, and the script's own switch is on.")
+                GuideStep(4, "The page has finished loading. After you add or edit a script, reload the page.")
+                GuideText("If one of these is missing, the script stays silent on that page.")
             }
+
+            GuideCard(Icons.Rounded.Code, "1 · One script file", "Add a script › Script file") {
+                GuideText("A .js file that starts with this header. @name is what you see in the list; @match is a site it runs on (one line per site).")
+                GuideCode(
+                    """
+                    // ==UserScript==
+                    // @name     My downloader
+                    // @match    *://*.example.com/*
+                    // @version  1.0
+                    // ==/UserScript==
+
+                    Kaivo.button('Save images', async () => {
+                      const urls = [...document.images].map(i => i.src);
+                      await Kaivo.downloadAll(urls, 'example');
+                    });
+                    """.trimIndent(),
+                )
+                GuideText("Optional: @exclude (a page to skip), @description, @version. Adding a script with the same @name again updates it.")
+            }
+
+            GuideCard(Icons.Rounded.FolderOpen, "2 · A folder or .zip of scripts", "Add a script › Folder / .zip") {
+                GuideText("Pick the folder your scripts are in (not the folder above it). Every .js file in it must have the header above; each becomes its own script with its own switch.")
+                GuideCode(
+                    """
+                    my-scripts/
+                      photos.user.js
+                      videos.user.js
+                    """.trimIndent(),
+                )
+            }
+
+            GuideCard(Icons.Rounded.Inventory2, "3 · A script pack (manifest.json)", "Add a script › Folder / .zip") {
+                GuideText("For bigger tools with several files, like the built-in X / Instagram / Reddit downloader. Put manifest.json in the top folder; it says which file runs on which site.")
+                GuideCode(
+                    """
+                    my-pack/
+                      manifest.json
+                      x.js
+                      reddit.js
+                      style.css      (optional)
+                    """.trimIndent(),
+                )
+                GuideCode(
+                    """
+                    {
+                      "manifest_version": 3,
+                      "name": "My pack",
+                      "version": "1.0",
+                      "content_scripts": [
+                        { "matches": ["*://*.x.com/*"], "js": ["x.js"], "css": ["style.css"] },
+                        { "matches": ["*://*.reddit.com/*"], "js": ["reddit.js"] }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                GuideText("Every file named in js and css must be in the folder. Adding the same pack again updates it and keeps each switch.")
+            }
+
+            GuideCard(Icons.Rounded.Language, "Site patterns", null) {
+                GuideRow("*://*.example.com/*", "every page of example.com and its subdomains")
+                GuideRow("https://example.com/watch*", "only pages that start like this")
+                GuideRow("<all_urls>", "every website")
+            }
+
+            GuideCard(Icons.Rounded.Download, "Downloads", null) {
+                GuideText("Files go through KaivoFlow's own download engine one after another, each file split over many connections, saved into Download/KaivoFlow/<folder>. Your script keeps showing its own progress.")
+                GuideText("Kaivo.download(url, name, folder) · Kaivo.downloadAll(list, folder) · Kaivo.fetchText(url) · Kaivo.toast(text) · Kaivo.storage.get / set · Kaivo.button(label, onClick).")
+                GuideText("Scripts written for Chrome also work: chrome.runtime.connect / sendMessage with { action: 'DOWNLOAD_FILE', url, filename, folder }, chrome.storage, chrome.runtime.getURL.")
+            }
+
+            GuideCard(Icons.Rounded.ErrorOutline, "What doesn't run", null) {
+                GuideText("Background pages and service workers, toolbar popups, options pages, and APIs such as chrome.tabs — a pack's content scripts still run without them.")
+                GuideText("In single scripts: @require and GM_ functions. Paste the library's code into the script and use the Kaivo helpers instead.")
+                GuideText("Why not full browser extensions? Android's WebView, which this browser uses, has no extension engine. Firefox can only because it ships its own engine. KaivoFlow runs the part that does the work on the page, so most downloader extensions work as a script pack.")
+            }
+            Spacer(Modifier.height(16.dp))
         }
-        val groups = scripts.groupBy { it.pack.ifBlank { "My scripts" } }
-        groups.forEach { (pack, list) ->
-            item(key = "h-$pack") { SectionDivider(pack) }
-            list.forEach { s -> item(key = s.id) { ScriptRow(s, s in here, onToggle = { on -> store.setEnabled(s.id, on) }, onEdit = { onEdit(s) }) } }
-        }
-        if (scripts.isEmpty()) item { Text("No scripts yet. Install the social downloader or add your own.", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
-private fun kotlinx.coroutines.CoroutineScope.launchInstall(url: String, store: com.kaivoflow.feature.browser.scripts.ScriptStore, done: (String) -> Unit) {
-    this.launch {
-        val msg = runCatching {
-            val bytes = java.net.URL(url).openStream().use { it.readBytes() }
-            if (url.substringBefore('?').endsWith(".zip", true)) "Installed ${store.installZip(bytes, "url:$url").size} scripts"
-            else "Installed " + store.addCode(bytes.decodeToString(), url.substringAfterLast('/').substringBefore('.'), "url:$url").name
-        }.getOrElse { "Couldn't install: ${it.message}" }
-        done(msg)
+@Composable
+private fun GuideCard(icon: ImageVector, title: String, where: String?, content: @Composable () -> Unit) {
+    val colors = KaivoTheme.colors
+    Column(Modifier.fillMaxWidth().glass(colors).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = colors.royalGold, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(title, color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                where?.let { Text(it, color = colors.inkMuted, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+        content()
     }
 }
+
+@Composable
+private fun GuideText(text: String) = Text(text, color = KaivoTheme.colors.inkSecondary, style = MaterialTheme.typography.bodyMedium)
+
+@Composable
+private fun GuideStep(n: Int, text: String) {
+    val colors = KaivoTheme.colors
+    Row(verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(colors.royalGold.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            Text("$n", color = colors.royalGold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = colors.inkPrimary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 1.dp))
+    }
+}
+
+@Composable
+private fun GuideRow(pattern: String, meaning: String) {
+    val colors = KaivoTheme.colors
+    Column {
+        Text(pattern, color = colors.royalGold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        Text(meaning, color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun GuideCode(code: String) {
+    val colors = KaivoTheme.colors
+    Text(
+        code, color = colors.inkPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.canvasVoid.copy(alpha = 0.6f)).border(1.dp, colors.hairline, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(12.dp),
+    )
+}
+
+// endregion
+
+// region Editing
 
 @Composable
 private fun ScriptRow(s: SiteScript, activeHere: Boolean, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
     val colors = KaivoTheme.colors
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.surfaceCard).border(1.dp, if (activeHere && s.enabled) colors.royalGold.copy(alpha = 0.6f) else colors.hairline, RoundedCornerShape(16.dp)).clickable(onClick = onEdit).padding(12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onEdit).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.royalGold.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Code, null, tint = colors.royalGold) }
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (activeHere && s.enabled) colors.statusSuccess else if (s.enabled) colors.royalGold.copy(alpha = 0.6f) else colors.inkMuted.copy(alpha = 0.4f)))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(s.name, color = colors.inkPrimary, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(if (activeHere) "Active here" else null, s.matches.take(2).joinToString(", ") { it.removePrefix("*://").removeSuffix("/*") }, "v${s.version}").joinToString(" · "), color = if (activeHere) colors.royalGold else colors.inkSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(s.name, color = if (s.enabled) colors.inkPrimary else colors.inkMuted, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(if (activeHere) "Active here" else null, s.matches.take(2).joinToString(", ") { it.removePrefix("*://").removePrefix("*.").removeSuffix("/*") }).joinToString(" · "), color = if (activeHere && s.enabled) colors.statusSuccess else colors.inkSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        androidx.compose.material3.Switch(
-            checked = s.enabled, onCheckedChange = onToggle,
-            colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = colors.royalGold, uncheckedTrackColor = colors.surfaceElevated),
-        )
+        GlassSwitch(s.enabled, onToggle)
     }
 }
 
@@ -262,228 +575,6 @@ private fun ScriptEditor(viewModel: BrowserViewModel, script: SiteScript, onBack
 
 // endregion
 
-// region Recordings
-
-@Composable
-private fun RecordingsTab(viewModel: BrowserViewModel, onEdit: (String) -> Unit) {
-    val colors = KaivoTheme.colors
-    val items by viewModel.recordings.items.collectAsStateWithLifecycle()
-    val run by viewModel.runner.state.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(
-                Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(29.dp)).background(Brush.horizontalGradient(listOf(colors.velvetRose, colors.velvetRose.copy(alpha = 0.7f)))).clickable(onClick = viewModel::startRecording),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(Icons.Rounded.FiberManualRecord, null, tint = Color.White)
-                Spacer(Modifier.width(8.dp))
-                Text("Record on this page", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-            Text("Use the website normally while recording: taps, typing, choices, Enter and scrolling become steps. Passwords are never stored — they're filled from your password vault when the automation runs.", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-        }
-        if (items.isEmpty()) item { Text("No recordings yet.", color = colors.inkMuted) }
-        itemsIndexed(items, key = { _, r -> r.id }) { _, r -> RecordingCard(r, run, viewModel) { onEdit(r.id) } }
-    }
-}
-
-@Composable
-private fun RecordingCard(r: Recording, run: RunState?, viewModel: BrowserViewModel, onEdit: () -> Unit) {
-    val colors = KaivoTheme.colors
-    val running = run?.recordingId == r.id
-    val last = r.runs.firstOrNull()
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceCard).border(1.dp, if (running) colors.royalGold else colors.hairline, RoundedCornerShape(18.dp)).clickable(onClick = onEdit).padding(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).clip(CircleShape).background(colors.imperialAmethyst.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.SmartToy, null, tint = colors.imperialAmethyst) }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(r.name, color = colors.inkPrimary, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${r.steps.size} steps · ${UrlResolver.hostOf(r.startUrl) ?: r.startUrl}", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
-            }
-            if (running) BrowserIconButton(Icons.Rounded.Stop, "Stop", viewModel::stopRun, tint = colors.velvetRose)
-            else BrowserIconButton(Icons.Rounded.PlayCircle, "Run", { viewModel.runRecording(r) }, tint = colors.royalGold, size = 48)
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Schedule, null, tint = if (r.schedule.kind != ScheduleKind.Off) colors.royalGold else colors.inkMuted, modifier = Modifier.size(16.dp))
-            Text(r.schedule.describe(), color = colors.inkSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            last?.let { Text((if (it.ok) "✓ " else "✗ ") + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it.at)), color = if (it.ok) colors.statusSuccess else colors.statusError, fontSize = 11.sp) }
-        }
-        if (running) Text("Step ${run!!.step}/${run.total}: ${run.title}", color = colors.royalGold, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RecordingEditor(viewModel: BrowserViewModel, id: String, onBack: () -> Unit) {
-    val colors = KaivoTheme.colors
-    val items by viewModel.recordings.items.collectAsStateWithLifecycle()
-    val r = items.firstOrNull { it.id == id } ?: run { onBack(); return }
-    var editStep by remember { mutableStateOf<Int?>(null) }
-    var schedule by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    fun save(n: Recording) = viewModel.recordings.save(n)
-    editStep?.let { i -> StepDialog(r.steps.getOrNull(i) ?: RpaStep(RpaAction.Wait, waitMs = 2000), onDismiss = { editStep = null }) { st -> save(r.copy(steps = if (i < r.steps.size) r.steps.toMutableList().also { it[i] = st } else r.steps + st)); editStep = null } }
-    if (schedule) ScheduleDialog(r.schedule, onDismiss = { schedule = false }) { sc -> save(r.copy(schedule = sc)); schedule = false; viewModel.toast(sc.describe()) }
-    if (rename) TextAskDialog("Rename", r.name, "Name", "Save", { rename = false }) { save(r.copy(name = it)); rename = false }
-    if (confirmDelete) BrowserDialog("Delete \"${r.name}\"?", "Its steps, schedule and history are removed.", "Delete", "Keep", onConfirm = { viewModel.recordings.delete(r.id); confirmDelete = false; onBack() }, onDismiss = { confirmDelete = false }, danger = true)
-
-    Column(Modifier.fillMaxWidth().fillMaxHeight()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            BrowserIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-            Text(r.name, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary, modifier = Modifier.weight(1f).clickable { rename = true }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BrowserIconButton(Icons.Rounded.Delete, "Delete", { confirmDelete = true }, tint = colors.velvetRose)
-        }
-        FlowRow(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Run", true, { viewModel.runRecording(r) }, icon = Icons.Rounded.PlayArrow)
-            Pill("Run in background", false, { viewModel.runRecordingInBackground(r) }, icon = Icons.Rounded.Nightlight)
-            Pill(if (r.schedule.kind == ScheduleKind.Off) "Schedule" else r.schedule.describe(), r.schedule.kind != ScheduleKind.Off, { schedule = true }, icon = Icons.Rounded.Schedule)
-            Pill("Duplicate", false, { viewModel.recordings.duplicate(r.id); viewModel.toast("Copied") }, icon = Icons.Rounded.ContentCopy)
-            Pill("Repeat ×${r.repeat}", r.repeat > 1, { save(r.copy(repeat = if (r.repeat >= 10) 1 else r.repeat + 1)) })
-            Pill("Wait ${r.timeoutSec}s for elements", false, { save(r.copy(timeoutSec = listOf(5, 10, 15, 30, 60).let { l -> l[(l.indexOf(r.timeoutSec) + 1).mod(l.size)] })) }, icon = Icons.Rounded.Timer)
-        }
-        Small("Starts at  ${r.startUrl}")
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(r.steps) { i, st ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceCard).clickable { editStep = i }.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(28.dp).clip(CircleShape).background(colors.royalGold.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) { Text("${i + 1}", color = colors.royalGold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(st.title, color = colors.inkPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (st.selector.isNotBlank()) Text(st.selector, color = colors.inkMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Column {
-                        Icon(Icons.Rounded.KeyboardArrowUp, "Up", tint = colors.inkSecondary, modifier = Modifier.size(22.dp).clickable { save(r.copy(steps = RecordingRules.move(r.steps, i, i - 1))) })
-                        Icon(Icons.Rounded.KeyboardArrowDown, "Down", tint = colors.inkSecondary, modifier = Modifier.size(22.dp).clickable { save(r.copy(steps = RecordingRules.move(r.steps, i, i + 1))) })
-                    }
-                    BrowserIconButton(Icons.Rounded.Delete, "Delete step", { save(r.copy(steps = r.steps.filterIndexed { j, _ -> j != i })) }, size = 36, tint = colors.velvetRose)
-                }
-            }
-            item { Pill("Add step", false, { editStep = r.steps.size }, icon = Icons.Rounded.Add) }
-            if (r.runs.isNotEmpty()) {
-                item { SectionDivider("History") }
-                r.runs.take(10).forEach { log ->
-                    item {
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surfaceCard).clickable { if (log.extracted.isNotEmpty()) com.kaivoflow.feature.browser.copyText(context, log.extracted.joinToString("\n")) }.padding(10.dp)) {
-                            Text((if (log.ok) "✓ " else "✗ ") + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(log.at)) + " · ${log.durationMs / 1000}s · " + log.message, color = if (log.ok) colors.statusSuccess else colors.statusError, fontSize = 12.sp)
-                            log.extracted.take(5).forEach { Text("• " + it.take(200), color = colors.inkPrimary, fontSize = 12.sp) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StepDialog(step: RpaStep, onDismiss: () -> Unit, onSave: (RpaStep) -> Unit) {
-    val colors = KaivoTheme.colors
-    var s by remember { mutableStateOf(step) }
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surfaceElevated,
-        title = { Text("Step", color = colors.inkPrimary) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RpaAction.entries.forEach { a -> Pill(a.label, s.action == a, { s = s.copy(action = a) }) }
-                }
-                if (s.needsElement || s.action == RpaAction.Key) {
-                    Small("CSS selector"); EditBox(s.selector, "#id or tag.class", mono = true) { s = s.copy(selector = it) }
-                    Small("XPath (used if the selector finds nothing)"); EditBox(s.xpath, "//button[1]", mono = true) { s = s.copy(xpath = it) }
-                    Small("Visible text (last resort)"); EditBox(s.text, "Sign in") { s = s.copy(text = it) }
-                }
-                if (s.action in setOf(RpaAction.Type, RpaAction.Select, RpaAction.Key, RpaAction.Scroll, RpaAction.RunJs)) {
-                    Small(when (s.action) { RpaAction.Key -> "Key (Enter, Tab, Escape…)"; RpaAction.Scroll -> "Scroll to (pixels from top)"; RpaAction.RunJs -> "JavaScript"; else -> "Text" })
-                    EditBox(s.value, "", mono = s.action == RpaAction.RunJs, lines = if (s.action == RpaAction.RunJs) 6 else 1) { s = s.copy(value = it) }
-                    if (s.action == RpaAction.Type) Row(Modifier.clickable { s = s.copy(fromVault = !s.fromVault) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(s.fromVault, { s = s.copy(fromVault = it) })
-                        Text("Fill the saved password for this site", color = colors.inkPrimary, fontSize = 13.sp)
-                    }
-                }
-                if (s.action == RpaAction.Open || s.action == RpaAction.Download) { Small("Address"); EditBox(s.url, "https://", mono = true) { s = s.copy(url = it) } }
-                if (s.action == RpaAction.Wait) { Small("Seconds"); EditBox((s.waitMs / 1000.0).toString(), "2") { v -> s = s.copy(waitMs = ((v.toDoubleOrNull() ?: 0.0) * 1000).toLong()) } }
-                Row(Modifier.clickable { s = s.copy(optional = !s.optional) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(s.optional, { s = s.copy(optional = it) })
-                    Text("Optional (keep going if it fails)", color = colors.inkPrimary, fontSize = 13.sp)
-                }
-                Small("Label (optional)"); EditBox(s.label, s.title) { s = s.copy(label = it) }
-            }
-        },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { onSave(s) }) { Text("Save", color = colors.royalGold) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel", color = colors.inkSecondary) } },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ScheduleDialog(initial: RpaSchedule, onDismiss: () -> Unit, onSave: (RpaSchedule) -> Unit) {
-    val colors = KaivoTheme.colors
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var s by remember { mutableStateOf(initial) }
-    fun pickTime(then: (Int, Int) -> Unit) = android.app.TimePickerDialog(context, { _, h, m -> then(h, m) }, s.hour, s.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surfaceElevated,
-        title = { Text("Schedule", color = colors.inkPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScheduleKind.entries.forEach { k -> Pill(k.label, s.kind == k, { s = s.copy(kind = k, at = if (k == ScheduleKind.Interval) System.currentTimeMillis() else s.at) }) }
-                }
-                when (s.kind) {
-                    ScheduleKind.Once -> Pill(if (s.at > System.currentTimeMillis()) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(s.at)) else "Pick a time", true, {
-                        pickTime { h, m -> s = s.copy(at = com.kaivoflow.core.browser.DownloadConditions.nextAt(h, m, System.currentTimeMillis()), hour = h, minute = m) }
-                    }, icon = Icons.Rounded.Schedule)
-                    ScheduleKind.Interval -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(15, 30, 60, 180, 360, 720).forEach { m -> Pill(if (m < 60) "$m min" else "${m / 60} h", s.everyMinutes == m, { s = s.copy(everyMinutes = m, at = System.currentTimeMillis()) }) }
-                    }
-                    ScheduleKind.Daily, ScheduleKind.Weekly -> {
-                        Pill("At %02d:%02d".format(s.hour, s.minute), true, { pickTime { h, m -> s = s.copy(hour = h, minute = m) } }, icon = Icons.Rounded.Schedule)
-                        if (s.kind == ScheduleKind.Weekly) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEachIndexed { i, d -> val day = i + 1; Pill(d, day in s.days, { s = s.copy(days = if (day in s.days) s.days - day else s.days + day) }) }
-                        }
-                    }
-                    ScheduleKind.Off -> Text("Runs only when you press Run.", color = colors.inkSecondary, fontSize = 13.sp)
-                }
-                if (s.kind != ScheduleKind.Off) Text("Scheduled runs happen in the background (a hidden tab) with a notification, even when the app is closed.", color = colors.inkMuted, fontSize = 12.sp)
-            }
-        },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { onSave(s.copy(background = true)) }) { Text("Save", color = colors.royalGold) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel", color = colors.inkSecondary) } },
-    )
-}
-
-// endregion
-
-// region Bars over the page
-
-/** Shown while recording: live step count and quick tools. */
-@Composable
-internal fun RecorderBar(session: BrowserViewModel.RecordingSession, viewModel: BrowserViewModel, modifier: Modifier = Modifier) {
-    val colors = KaivoTheme.colors
-    var naming by remember { mutableStateOf(false) }
-    val pulse = rememberInfiniteTransition(label = "rec")
-    val a by pulse.animateFloat(0.3f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "rec-dot")
-    if (naming) TextAskDialog("Save automation", "Automation " + (UrlResolver.hostOf(session.startUrl) ?: ""), "Name", "Save", { naming = false }) { viewModel.stopRecording(it); naming = false }
-    Column(modifier.padding(horizontal = 10.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceElevated).border(1.dp, colors.velvetRose.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).padding(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).alpha(a).clip(CircleShape).background(colors.velvetRose))
-            Spacer(Modifier.width(8.dp))
-            Text(if (session.extractNext) "Tap the text to read…" else "Recording · ${session.steps.size - 1} steps", color = colors.inkPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(session.steps.lastOrNull()?.title.orEmpty(), color = colors.inkMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(140.dp))
-        }
-        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Pill("Wait 2s", false, { viewModel.recordWait(2) }, icon = Icons.Rounded.Timer)
-            Pill("Read text", session.extractNext, viewModel::recordExtractNext, icon = Icons.Rounded.TextFields)
-            Pill("Undo", false, viewModel::recordUndo, icon = Icons.Rounded.Undo)
-            Pill("Discard", false, { viewModel.stopRecording(null) }, accent = colors.velvetRose)
-            Pill("Finish", true, { naming = true }, icon = Icons.Rounded.Save)
-        }
-    }
-}
-
 /** Shown while one element is picked on a page for an RPA flow (the Elements pane): it asks for the tap. */
 @Composable
 internal fun RpaPickBar(viewModel: BrowserViewModel, modifier: Modifier = Modifier) {
@@ -500,31 +591,6 @@ internal fun RpaPickBar(viewModel: BrowserViewModel, modifier: Modifier = Modifi
         Pill("Cancel", false, { viewModel.finishRpaRecording(false) }, accent = colors.velvetRose)
     }
 }
-
-/** Shown while an automation plays in a visible tab. */
-@Composable
-internal fun RunBar(state: RunState, onStop: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = KaivoTheme.colors
-    Row(
-        modifier.padding(horizontal = 10.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceElevated).border(1.dp, (if (state.error != null) colors.statusError else colors.royalGold).copy(alpha = 0.7f), RoundedCornerShape(20.dp)).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.SmartToy, null, tint = if (state.error != null) colors.statusError else colors.royalGold)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(state.name + if (state.background) " (background)" else "", color = colors.inkPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(state.error ?: "Step ${state.step}/${state.total} · ${state.title}", color = if (state.error != null) colors.statusError else colors.inkSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { if (state.total > 0) state.step.toFloat() / state.total else 0f },
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = colors.royalGold, trackColor = colors.surfaceCard,
-            )
-        }
-        if (state.error == null) BrowserIconButton(Icons.Rounded.Stop, "Stop", onStop, tint = colors.velvetRose)
-    }
-}
-
-// endregion
 
 @Composable
 private fun Small(text: String) {
@@ -543,4 +609,25 @@ private fun EditBox(value: String, hint: String, mono: Boolean = false, lines: I
     )
 }
 
-@Suppress("unused") private val keepIcons = listOf(Icons.Rounded.Edit)
+/** Downloads a script or pack from a link, giving up on a slow server or a file bigger than a pack may be. */
+private fun fetchLimited(url: String): ByteArray {
+    require(url.startsWith("https://") || url.startsWith("http://")) { "Use an http(s) link" }
+    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply { connectTimeout = 15_000; readTimeout = 20_000 }
+    try {
+        if (conn.responseCode !in 200..299) error("The link answered HTTP ${conn.responseCode}")
+        val limit = ScriptRules.MAX_PACK_BYTES
+        conn.inputStream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                if (out.size() > limit) error("The file is bigger than ${limit / (1024 * 1024)} MB")
+            }
+            return out.toByteArray()
+        }
+    } finally {
+        conn.disconnect()
+    }
+}

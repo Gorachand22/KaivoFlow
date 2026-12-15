@@ -48,12 +48,23 @@ interface EngineListener {
     fun onFavicon(tabId: String, icon: Bitmap) {}
     fun onUrlChanged(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {}
     fun onMediaFound(tabId: String, url: String, mime: String?, pageTitle: String?) {}
-    fun onBlocked(tabId: String) {}
+    fun onBlocked(tabId: String, url: String) {}
     fun onDownloadRequested(tabId: String, request: DownloadRequest) {}
     /** Returns the id of the tab created for the new window, or null to refuse it. */
     fun onNewWindow(tabId: String, userGesture: Boolean): String? = null
+    /** How a page's attempt to open a window, or to jump the whole page to another site, is treated. */
+    fun popupDecision(tabId: String, userGesture: Boolean): PopupDecision = PopupDecision.Open
+    fun jumpDecision(tabId: String, url: String, userGesture: Boolean, tappedLink: Boolean): PopupDecision = PopupDecision.Open
+    /** A pop-up's or jump's target, once known: ask the person ([ask]) or say it was blocked. */
+    fun onPopupTarget(tabId: String, url: String, jump: Boolean, ask: Boolean) {}
+    /** 🦅 Hawk finished a recording of this tab. */
+    fun onHawkSaved(tabId: String, file: java.io.File, title: String, pageUrl: String?) {}
+    /** 🦅 Hawk found a plain video file (not a stream it must record): hand it to the downloader. */
+    fun onHawkDirect(tabId: String, url: String, title: String, pageUrl: String?) {}
     fun onCloseWindow(tabId: String) {}
     fun onLongPress(tabId: String, hit: HitInfo) {}
+    /** The element picker's tap landed on [hit]. */
+    fun onElementPicked(tabId: String, hit: HitInfo) {}
     fun onShowFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {}
     fun onHideFullscreen() {}
     fun onPermissionRequest(tabId: String, request: PermissionRequest) { request.deny() }
@@ -73,6 +84,8 @@ interface EngineListener {
     fun onBlob(dataUrl: String, mime: String, fileName: String) {}
     fun onRendererGone(tabId: String) {}
     /** A pop-up or a scripted redirect to an ad server was stopped. */
+    /** A normal tab is about to open a sensitive site (Brave's Request-OTR list): ask about a private tab. */
+    fun onRequestOtr(tabId: String, url: String) {}
     fun onAdNavigationBlocked(tabId: String, url: String, popup: Boolean) {}
 }
 
@@ -90,3 +103,6 @@ interface ScriptCallbacks {
 
     companion object { const val ASSET_HOST = "kaivo-ext.local" }
 }
+
+/** What happens to a new window or a jump to another site. */
+enum class PopupDecision { Open, Ask, Block }
