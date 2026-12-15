@@ -134,9 +134,9 @@ internal fun HawkBar(status: HawkStatus, speed: Int, onStop: () -> Unit, onCance
                     status.note != null && status.state != "rec" -> status.note
                     status.state == "wait" -> "Paused: nothing is coming from the site. Nothing is lost and it goes on by itself."
                     status.capture -> "Caught ${clock(status.recordedSec)}${if (status.durationSec > 0) " of ${clock(status.durationSec)}" else ""} · real time, buffering skipped"
-                    status.state == "load" && status.durationSec > 0 -> "Caught ${clock(status.recordedSec)} of ${clock(status.durationSec)} · loading ahead to keep full quality"
-                    status.live -> "Caught ${clock(status.recordedSec)} · ${speedText(status)}"
-                    status.durationSec > 0 -> "Caught ${clock(status.recordedSec)} of ${clock(status.durationSec)} · at ${clock(status.positionSec)} · ${speedText(status)}"
+                    status.state == "load" && status.durationSec > 0 -> "Caught ${clock(status.recordedSec)} of ${clock(status.durationSec)} · paused to load ahead, keeps full quality · ${speedText(status, speed)}"
+                    status.live -> "Caught ${clock(status.recordedSec)} · ${speedText(status, speed)}"
+                    status.durationSec > 0 -> "Caught ${clock(status.recordedSec)} of ${clock(status.durationSec)} · at ${clock(status.positionSec)} · ${speedText(status, speed)}"
                     else -> "Waiting for the video to play… tap play if it doesn't start"
                 }
                 Text(line, color = if (status.error != null) colors.statusError else colors.inkMuted, style = MaterialTheme.typography.labelSmall, maxLines = 3)
@@ -178,9 +178,19 @@ internal fun HawkBar(status: HawkStatus, speed: Int, onStop: () -> Unit, onCance
     }
 }
 
-private fun speedText(s: HawkStatus): String {
-    val r = if (s.rate % 1.0 == 0.0) "${s.rate.toInt()}×" else "%.1f×".format(s.rate)
-    return if (s.auto) "auto $r, muted" else "$r, muted"
+/**
+ * The speed really used. A chosen speed is a limit: Hawk only goes as fast as the player has video ready (a site that
+ * keeps 30 s loaded allows about 4×), or the picture would drop to low quality. Muted only on the phone: the sound
+ * is taken from the stream and is in the file.
+ */
+private fun speedText(s: HawkStatus, chosen: Int): String {
+    fun x(v: Double) = if (v % 1.0 == 0.0) "${v.toInt()}×" else "%.1f×".format(v)
+    val now = x(s.rate)
+    return when {
+        s.auto -> "auto $now · muted, sound is recorded"
+        chosen > s.rate + 0.01 -> "$now of ${chosen}× (as fast as the site loads) · muted, sound is recorded"
+        else -> "$now · muted, sound is recorded"
+    }
 }
 
 private fun clock(sec: Double): String { val s = sec.toLong(); return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }

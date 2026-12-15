@@ -106,6 +106,135 @@ object MediaMux {
 
     private val WEBM_MIMES = setOf("video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "audio/opus", "audio/vorbis")
 
+    /**
+     * Joins stretches of one stream recorded in different qualities ([video] runs one after another, [audio] runs
+     * alongside; empty [audio] = the sound inside the video runs) into [out] by copying, never re-encoding: seconds
+     * for a full movie, flat memory, any length. The picture track takes the tallest stretch's setup; every keyframe
+     * of a stretch with another setup carries its own (H.264 / H.265 parameter sets in the frame, as HLS players do
+     * when they switch quality), so it plays and seeks right. VP8 / VP9 frames carry their size themselves.
+     * Returns the extension; throws when the stretches can't share one track (different codecs).
+     */
+    /**
+     * One stretch: a file and where it starts on the recording's clock (seconds). Needed because Android's extractor
+     * ignores a fragment's own start time (tfdt) and reads every file as if it began at 0.
+     */
+    class Stretch(val file: File, val startSec: Double?)
+
+    fun joinRuns(context: Context, video: List<Stretch>, audio: List<Stretch>, out: File): String {
+        val chains = ArrayList<Chain>()
+        try {
+            if (video.isNotEmpty()) Chain(context, video, "video/").takeIf { it.usable }?.let { chains += it }
+            Chain(context, audio.ifEmpty { video }, "audio/").takeIf { it.usable }?.let { chains += it }
+            if (chains.isEmpty()) error("No video or sound found to join")
+            val webm = chains.all { it.mime in WEBM_MIMES }
+            out.delete()
+            val muxer = MediaMuxer(out.path, if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            try {
+                val tracks = chains.map { muxer.addTrack(it.trackFormat) }
+                muxer.start()
+                var buffer = ByteBuffer.allocateDirect(4 shl 20)
+                val info = MediaCodec.BufferInfo()
+                val base = chains.minOf { it.firstUs }
+                while (true) {
+                    var next = -1
+                    for (n in chains.indices) if (!chains[n].done && (next < 0 || chains[n].time < chains[next].time)) next = n
+                    if (next < 0) break
+                    val c = chains[next]
+                    val need = c.sampleSize() + c.prefixFor().size
+                    if (need > buffer.capacity()) buffer = ByteBuffer.allocateDirect(need + (1 shl 20))
+                    buffer.clear()
+                    val size = c.read(buffer)
+                    if (size > 0 && c.keep()) {
+                        info.set(0, size, (c.time - base).coerceAtLeast(0), if (c.sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        muxer.writeSampleData(tracks[next], buffer, info)
+                        c.wrote()
+                    }
+                    c.advance()
+                }
+                muxer.stop()
+            } finally {
+                runCatching { muxer.release() }
+            }
+            return if (webm) "webm" else "mp4"
+        } finally {
+            chains.forEach { it.close() }
+        }
+    }
+
+    /** One track read across several files in order, as if it were one. */
+    private class Chain(@Suppress("unused") private val context: Context, stretches: List<Stretch>, kind: String) {
+        private class Run(val file: File, val track: Int, val format: MediaFormat, val startUs: Long?)
+        private val runs: List<Run> = stretches.mapNotNull { st ->
+            val f = st.file
+            runCatching {
+                val ex = MediaExtractor().apply { setDataSource(f.path) }
+                try { (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(kind) == true }?.let { Run(f, it, ex.getTrackFormat(it), st.startSec?.let { s -> (s * 1e6).toLong() }) } }
+                finally { ex.release() }
+            }.getOrNull()
+        }
+        val usable = runs.isNotEmpty() && runs.map { it.format.getString(MediaFormat.KEY_MIME) }.distinct().size == 1
+        val mime: String = runs.firstOrNull()?.format?.getString(MediaFormat.KEY_MIME).orEmpty()
+        /** The tallest stretch's setup names the track; for sound, the first one's. */
+        val trackFormat: MediaFormat = (runs.maxByOrNull { if (it.format.containsKey(MediaFormat.KEY_HEIGHT)) it.format.getInteger(MediaFormat.KEY_HEIGHT) else 0 } ?: runs.firstOrNull())?.format ?: MediaFormat()
+        private val trackSetup = setupOf(trackFormat)
+        private var at = -1
+        private var ex: MediaExtractor? = null
+        private var prefix = ByteArray(0)
+        /** Added to this stretch's own sample times to put them on the recording's clock. */
+        private var shift = 0L
+        var done = false; private set
+        var time = 0L; private set
+        var sync = false; private set
+        private var maxUs = Long.MIN_VALUE
+        private val recent = java.util.ArrayDeque<Long>()
+        val firstUs: Long
+
+        init { nextRun(); firstUs = if (done) Long.MAX_VALUE else time }
+
+        private fun nextRun() {
+            ex?.release(); ex = null
+            while (++at < runs.size) {
+                val r = runs[at]
+                val e = runCatching { MediaExtractor().apply { setDataSource(r.file.path); selectTrack(r.track) } }.getOrNull() ?: continue
+                if (e.sampleTime < 0) { e.release(); continue }
+                // Its first sample sits at its start on the recording's clock; without one it follows the last.
+                shift = (r.startUs ?: if (maxUs == Long.MIN_VALUE) e.sampleTime else maxUs + 20_000) - e.sampleTime
+                ex = e
+                // A stretch with a setup other than the track's carries its own in each keyframe.
+                val setup = setupOf(r.format)
+                prefix = if (mime.startsWith("video/") && setup.isNotEmpty() && !setup.contentEquals(trackSetup)) setup else ByteArray(0)
+                load(); return
+            }
+            done = true
+        }
+        private fun load() { val e = ex ?: return; time = e.sampleTime + shift; sync = e.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0 }
+        fun sampleSize(): Int = ex?.sampleSize?.toInt()?.coerceAtLeast(0) ?: 0
+        fun prefixFor(): ByteArray = if (sync) prefix else ByteArray(0)
+        fun read(buf: ByteBuffer): Int {
+            val e = ex ?: return -1
+            val pre = prefixFor()
+            buf.put(pre)
+            val n = e.readSampleData(buf, pre.size)
+            return if (n < 0) -1 else n + pre.size
+        }
+        /** Stretches overlap a little where they meet: repeats and big jumps back are left out (B-frames may come a bit out of order). */
+        fun keep(): Boolean = time !in recent && (maxUs == Long.MIN_VALUE || time > maxUs - 1_000_000) && (time > maxUs || mime.startsWith("video/"))
+        fun wrote() { maxUs = maxOf(maxUs, time); recent.addLast(time); if (recent.size > 64) recent.removeFirst() }
+        fun advance() { val e = ex ?: return; if (e.advance()) load() else nextRun() }
+        fun close() { ex?.release(); ex = null }
+
+        companion object {
+            /** H.264 / H.265 parameter sets as the extractor gives them (start-code form), empty for other codecs. */
+            fun setupOf(f: MediaFormat): ByteArray {
+                val m = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (m != MediaFormat.MIMETYPE_VIDEO_AVC && m != MediaFormat.MIMETYPE_VIDEO_HEVC) return ByteArray(0)
+                val o = java.io.ByteArrayOutputStream()
+                for (k in listOf("csd-0", "csd-1", "csd-2")) f.getByteBuffer(k)?.let { b -> val d = b.duplicate().apply { rewind() }; val a = ByteArray(d.remaining()); d.get(a); o.write(a) }
+                return o.toByteArray()
+            }
+        }
+    }
+
     /** Copies [file] over a finished download's bytes (content:// or a path), replacing them. */
     fun copyOver(context: Context, file: File, contentUri: String?, path: String?) {
         if (contentUri != null) {

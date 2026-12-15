@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
@@ -94,6 +95,8 @@ internal fun VideoOverlay(
     onRotate: () -> Unit,
     onExit: () -> Unit,
     onPip: () -> Unit = {},
+    /** 🦅 Hawk: record this video from inside the player (it finds the playing video by itself). */
+    onHawk: (() -> Unit)? = null,
     gestures: Boolean = true,
     seekSeconds: Int = 10,
 ) {
@@ -257,6 +260,7 @@ internal fun VideoOverlay(
                 Tool(Icons.Rounded.ScreenRotation, "Rotate") { onRotate(); touch++ }
                 Tool(Icons.Rounded.PictureInPicture, "Pop out") { onPip() }
                 Tool(Icons.Rounded.Download, "Download", colors.royalGold) { onDownload() }
+                onHawk?.let { hawk -> Tool(Icons.Rounded.RadioButtonChecked, "Hawk", colors.velvetRose) { hawk(); toolbar = false; open = false } }
                 Tool(Icons.Rounded.Lock, "Lock") { locked = true; open = false; toolbar = false }
                 Tool(Icons.Rounded.FullscreenExit, "Exit") { onExit() }
                 if (!gestures) Tool(Icons.Rounded.Tune, "Hide") { toolbar = false }
@@ -308,7 +312,7 @@ private fun Tool(icon: ImageVector, label: String, tint: Color? = null, onClick:
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, label, tint = tint ?: Color.White, modifier = Modifier.size(22.dp))
-        Text(label, color = tint ?: Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint ?: Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }
 

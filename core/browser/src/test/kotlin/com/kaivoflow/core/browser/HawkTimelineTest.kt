@@ -77,6 +77,29 @@ class HawkTimelineTest {
         assertTrue(span.end!! > 5.039)
     }
 
+    /** Cluster{Timecode=[tc] ms, SimpleBlock(track 1, +[rel] ms)}. */
+    private fun cluster(tc: Int, rel: Int): ByteArray {
+        val body = byteArrayOf(0xE7.toByte(), 0x82.toByte(), (tc shr 8).toByte(), tc.toByte(), 0xA3.toByte(), 0x84.toByte(), 0x81.toByte(), (rel shr 8).toByte(), rel.toByte(), 0x80.toByte())
+        return byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75, (0x80 or body.size).toByte()) + body
+    }
+
+    private fun webmInfo() = MediaPieces.InitInfo(webm = true, webmScaleNs = 1_000_000L)
+
+    @Test fun `a segment handed over in parts is timed as a whole`() {
+        val info = webmInfo()
+        val a = cluster(5000, 40); val b = cluster(6000, 500)
+        // One append may close one cluster and open the next: both count.
+        val both = MediaPieces.span(a + b, info)!!
+        assertEquals(5.0, both.start, 1e-9); assertTrue(both.end!! > 6.5)
+        assertEquals(a.size, MediaPieces.lastUnit(a + b, info))
+        // YouTube-style: the first append ends inside the second cluster; reading again from its start sees it all.
+        val first = a + b.copyOfRange(0, 6)
+        val scan = MediaPieces.lastUnit(first, info)
+        assertEquals(a.size, scan)
+        val again = MediaPieces.span((first + b.copyOfRange(6, b.size)).copyOfRange(scan, a.size + b.size), info)!!
+        assertEquals(6.0, again.start, 1e-9); assertTrue(again.end!! > 6.5)
+    }
+
     private fun p(gen: Int, seq: Long, s: Double, e: Double, bytes: Long = 1000) = HawkTimeline.Piece(gen, seq, s, e, bytes)
 
     @Test fun `best quality wins per moment, repeats dropped, order by time`() {

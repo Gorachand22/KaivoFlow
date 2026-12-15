@@ -160,28 +160,6 @@ internal object PageScripts {
         })();
     """.trimIndent()
 
-    /** Readable article extraction for reader mode: the block with the most paragraph text wins. */
-    val READER_EXTRACT: String = """
-        (function(){
-          function score(n){ var t = 0; n.querySelectorAll('p').forEach(function(p){ t += (p.innerText || '').length; }); return t; }
-          var best = document.querySelector('article'), bestScore = best ? score(best) : 0;
-          document.querySelectorAll('main, [role=main], .post, .article, .entry-content, .content, #content, section, div').forEach(function(n){
-            var s = score(n); if (s > bestScore * 1.2) { best = n; bestScore = s; }
-          });
-          if (!best) best = document.body;
-          var parts = [];
-          best.querySelectorAll('h1,h2,h3,h4,p,li,blockquote,pre,img,figure figcaption').forEach(function(n){
-            var tag = n.tagName.toLowerCase();
-            if (tag === 'img') { var src = n.currentSrc || n.src; if (src && n.naturalWidth > 120) parts.push({ t: 'img', v: src }); return; }
-            var text = (n.innerText || '').trim(); if (text.length < 2) return;
-            if (tag === 'li' && n.closest('nav,footer,header')) return;
-            parts.push({ t: tag, v: text });
-          });
-          var og = document.querySelector('meta[property="og:image"]');
-          return JSON.stringify({ title: document.title, site: location.hostname, image: og ? og.content : null, parts: parts.slice(0, 1500) });
-        })();
-    """.trimIndent()
-
     /** Control the playing (or full-screen) video. */
     fun video(command: String): String = """
         (function(){

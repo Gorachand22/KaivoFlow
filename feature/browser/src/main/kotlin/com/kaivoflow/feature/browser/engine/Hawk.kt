@@ -75,7 +75,8 @@ class Hawk(
         var size = 0L
     }
 
-    private class Stored(val gen: Gen, val seq: Long, val start: Double?, val end: Double?, val offset: Long, var len: Long)
+    /** [scan]: where in the gen file this piece's last cluster / moof starts, to read its time again as it grows. */
+    private class Stored(val gen: Gen, val seq: Long, var start: Double?, var end: Double?, val offset: Long, var len: Long, var scan: Long = offset, val tso: Double = 0.0)
 
     private class Cand(val fid: String, val o: JSONObject)
 
@@ -87,6 +88,8 @@ class Hawk(
         var pageUrl: String? = null
         var startedAt = 0L
         var fallbackTried = false
+        /** Stop & save was tapped: a shorter file is what the person asked for, not something missing. */
+        var userStopped = false
         var capture = false
         /** A missed part is being caught; the normal recording goes on after it. */
         @Volatile var filling = false
@@ -186,6 +189,7 @@ class Hawk(
         s.capture = false
         s.startedAt = System.currentTimeMillis()
         s.fallbackTried = false
+        s.userStopped = false
         io.execute { reset(s) }
         publish(tabId) { it.copy(finding = false, recording = true, title = title) }
         if (command != null) post(frame, command)
@@ -198,7 +202,9 @@ class Hawk(
             val s = sessions[tabId] ?: return@postDelayed
             if (!s.armed) return@postDelayed
             val st = _status.value[tabId] ?: return@postDelayed
-            if (!s.capture && st.recordedSec < 0.5 && !s.fallbackTried && st.state != "wait" && System.currentTimeMillis() - s.startedAt > 14_000) {
+            val waited = System.currentTimeMillis() - s.startedAt
+            // "wait" is normally a slow site, but after 30 s with nothing at all the player simply won't fetch again.
+            if (!s.capture && st.recordedSec < 0.5 && !s.fallbackTried && waited > (if (st.state == "wait") 30_000 else 14_000)) {
                 s.fallbackTried = true
                 toCapture(tabId, s)
             } else if (s.armed) watchdog(tabId)
@@ -217,6 +223,7 @@ class Hawk(
     /** Stops and saves what was recorded so far. */
     fun stop(tabId: String) {
         val s = sessions[tabId] ?: return
+        s.userStopped = true
         toRec(s, "stop")
         if (s.capture && s.armed) {
             // The recorder hands over its last piece first ("capdone"); save anyway if it never answers.
@@ -229,7 +236,7 @@ class Hawk(
     fun setSpeed(tabId: String, speed: Int) {
         val s = sessions[tabId] ?: return
         toRec(s, "speed:$speed")
-        publish(tabId) { it.copy(auto = speed == 0, rate = if (speed == 0) it.rate else speed.toDouble()) }
+        publish(tabId) { it.copy(auto = speed == 0) } // the real rate comes with the next tick
     }
 
     /** Hides the finished (or failed) recording's bar. */
@@ -399,9 +406,23 @@ class Hawk(
         val last = s.sbLast[id]
         out.seek(gen.size); out.write(media)
         if (span == null && last != null && last.gen === gen && gen.info != null) {
-            last.len += media.size // the rest of a piece the player appended in two
+            last.len += media.size // the rest of a piece the player appended in parts
+            // YouTube sends one segment in many appends: the time it covers grows with each, so read it again (from
+            // its last cluster / moof only, not the whole piece).
+            val info = gen.info
+            val n = last.offset + last.len - last.scan
+            if (n in 1..(24L shl 20)) runCatching {
+                val buf = ByteArray(n.toInt())
+                out.seek(last.scan); out.readFully(buf)
+                MediaPieces.span(buf, info)?.let { sp ->
+                    sp.end?.let { e -> last.end = maxOf(last.end ?: (e + last.tso), e + last.tso) }
+                    if (last.start == null) last.start = sp.start + last.tso
+                }
+                last.scan += MediaPieces.lastUnit(buf, info)
+            }
         } else {
-            val p = Stored(gen, s.seq++, span?.start?.plus(tso), span?.end?.plus(tso), gen.size, media.size.toLong())
+            val p = Stored(gen, s.seq++, span?.start?.plus(tso), span?.end?.plus(tso), gen.size, media.size.toLong(), tso = tso)
+            gen.info?.let { info -> p.scan = gen.size + MediaPieces.lastUnit(media, info) }
             s.pieces += p
             s.sbLast[id] = p
         }
@@ -425,6 +446,10 @@ class Hawk(
         publish(tabId) { it.copy(recording = false, saving = true, note = null) }
         io.execute {
             s.gens.forEach { g -> runCatching { g.out?.close() }; g.out = null }
+            // Say so when part of the video could not be caught, instead of a plain "Saved".
+            val caught = if (s.capture || s.whole != null || s.duration <= 0) null
+                else HawkTimeline.covered(HawkTimeline.coverage(asPieces(s, if (s.gens.any { it.kind != 2 }) 1 else 2))).takeIf { it < s.duration - 3 - s.startAt }
+            val missing = caught?.let { if (s.userStopped) "Stopped at ${clock(it)} of ${clock(s.duration)}" else "Only ${clock(it)} of ${clock(s.duration)} could be caught: the site stopped sending the rest" }
             // Joining can take minutes: it runs apart, so the hawk thread keeps taking other tabs' pieces.
             saver.launch {
                 val temps = ArrayList<File>()
@@ -433,9 +458,10 @@ class Hawk(
                     val (ext, how) = build(s, out, temps)
                     val named = File(s.dir, "recording.$ext").also { it.delete(); out.renameTo(it) }
                     onSaved(tabId, named, title, s.pageUrl)
-                    publish(tabId) { it.copy(saving = false, savedName = "${title.ifBlank { "Recording" }}.$ext", note = how) }
+                    publish(tabId) { it.copy(saving = false, savedName = "${title.ifBlank { "Recording" }}.$ext", note = listOfNotNull(missing, how).joinToString(" · ").ifBlank { null }) }
                 } catch (e: Throwable) {
-                    publish(tabId) { it.copy(saving = false, error = e.message ?: "Could not save the recording") }
+                    android.util.Log.e("KaivoHawk", "save failed", e)
+                    publish(tabId) { it.copy(saving = false, error = explain(e)) }
                 } finally {
                     temps.forEach { it.delete() }
                     io.execute {
@@ -462,12 +488,12 @@ class Hawk(
         if (s.pieces.isEmpty()) error("Nothing was recorded. Play the video, then tap Record again.")
         val heights = s.gens.associate { it.id to (it.info?.height ?: 0) }
         // Picture (or picture+sound in one) and sound, each rebuilt from the best piece for every moment.
-        fun runsOf(kind: Int): List<File> {
+        fun runsOf(kind: Int): List<MediaMux.Stretch> {
             val chosen = HawkTimeline.choose(asPieces(s, kind), heights)
             val byId = s.pieces.associateBy { it.seq }
             return HawkTimeline.runs(chosen).map { run ->
                 val gen = byId.getValue(run.first().seq).gen
-                File(s.dir, "run-${temps.size}").also { f ->
+                val runFile = File(s.dir, "run-${temps.size}").also { f ->
                     temps += f
                     RandomAccessFile(gen.file, "r").use { src ->
                         f.outputStream().buffered(1 shl 20).use { o ->
@@ -482,6 +508,7 @@ class Hawk(
                         }
                     }
                 }
+                MediaMux.Stretch(runFile, run.firstNotNullOfOrNull { it.start })
             }
         }
         val video = if (s.gens.any { it.kind != 2 }) runsOf(1) else emptyList()
@@ -490,20 +517,36 @@ class Hawk(
         return run {
             if (video.size <= 1 && audio.size <= 1) {
                 val main = video.firstOrNull() ?: audio.first()
-                val r = MediaJoin.join(context, MediaMux.Source(main.path), if (video.isNotEmpty()) audio.firstOrNull()?.let { MediaMux.Source(it.path) } else null, out)
+                val r = MediaJoin.join(context, MediaMux.Source(main.file.path), if (video.isNotEmpty()) audio.firstOrNull()?.let { MediaMux.Source(it.file.path) } else null, out)
                 r.ext to (if (r.way == MediaJoin.Way.Converted) "Converted to H.264" else null)
             } else {
-                // The quality changed while recording: each stretch is re-wrapped, then all are joined into one
-                // H.264 file at the best picture size.
+                // The quality changed while recording: the stretches are copied one after another into one file, never
+                // re-encoded (re-encoding a whole film takes the phone for an hour and can fail on its encoder).
+                val copied = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MediaMux.joinRuns(context, video, audio, out) } }
+                copied.getOrNull()?.let { ext -> return@run ext to "Quality changed while recording: joined as it was sent, nothing re-encoded" }
+                android.util.Log.w("KaivoHawk", "copy join failed, converting", copied.exceptionOrNull())
+                // Last resort (different codecs in one recording): convert. Slow, so only for what can't be copied.
                 fun normalize(list: List<File>) = list.map { f -> File(f.path + ".mp4").also { o -> temps += o; MediaMux.join(context, listOf(MediaMux.Source(f.path)), o) } }
-                MediaJoin.concat(context, normalize(video), normalize(audio), out)
-                "mp4" to "Quality changed while recording: joined into one H.264 file"
+                MediaJoin.concat(context, normalize(video.map { it.file }), normalize(audio.map { it.file }), out)
+                "mp4" to "Quality changed while recording: converted into one H.264 file"
             }
         }
     }
 
     companion object {
         const val NAME = "kfHawk"
+
+        /** A readable reason: Media3's own message ("Asset loader error") says nothing, its cause does. */
+        internal fun explain(e: Throwable): String {
+            val chain = generateSequence(e) { it.cause }.take(6).toList()
+            val root = chain.last()
+            val detail = chain.mapNotNull { it.message?.takeIf { m -> m.isNotBlank() && m != "Asset loader error" } }.firstOrNull { it != e.message }
+            return when {
+                chain.any { it is java.io.IOException && it.message?.contains("ENOSPC") == true } -> "The phone is out of space. Free some space and record again."
+                detail != null -> "Could not save: $detail"
+                else -> e.message ?: root.javaClass.simpleName
+            }
+        }
         private fun clock(sec: Double): String { val t = sec.toLong(); return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60) }
 
         /** Runs at document start in every frame. Cheap until recording: it only keeps each track's setup bytes. */
@@ -515,7 +558,7 @@ class Hawk(
   var H = window.__kfHawk = { rec:false, bin:true, next:(Math.random()*1e6|0)*16+1, sbs:[], said:false, fid:Math.random().toString(36).slice(2),
     auto:true, fixed:4, rate:1, v:null, hold:false, fillTo:null, stuck:0, lastCur:-1, muted:null, ended:false, bound:null,
     mode:'fill', growAt:0, lastAhead:0, cap:0, maxR:16, target:0, dropAt:0, lastAppend:0,
-    capMode:false, recd:null, part:0, capSec:0, capEnding:false, stallAt:0, fillAt:0 };
+    capMode:false, recd:null, part:0, capSec:0, capEnding:false, stallAt:0, fillAt:0, fillFrom:0, fillSeen:false };
   function say(o){ o.fid=H.fid; try{ N.postMessage(JSON.stringify(o)); }catch(e){} }
   function hello(){ if(!H.said){ H.said=true; say({t:'hello'}); } }
   function kind(m){ m=(m||'').toLowerCase(); return m.indexOf('video/')==0?1:(m.indexOf('audio/')==0?2:0); }
@@ -569,6 +612,24 @@ class Hawk(
   function nextStart(v){ try{ var b=v.buffered,c=v.currentTime; for(var i=0;i<b.length;i++) if(b.start(i)>c) return b.start(i); }catch(e){} return null; }
   function seekable0(v){ try{ if(v.seekable.length) return v.seekable.start(0); }catch(e){} return 0; }
   function pow2(x){ var r=1; while(r*2<=x && r<16) r*=2; return r; }
+  // YouTube's player keeps its own list of what it has loaded: once its buffer is cleared behind its back it never
+  // fetches that part again. Its own API reloads the video from any second instead (new buffers, every piece again).
+  function ytp(){ try{ var p=document.getElementById('movie_player'); return p&&p.loadVideoById&&p.getVideoData&&p.getVideoData().video_id?p:null; }catch(e){ return null; } }
+  // It may then jump to where the person was watching, so it is sent back to [from] through its own seekTo.
+  function reload(from){
+    var p=ytp(); if(!p) return false;
+    from=Math.max(0,from);
+    try{ p.loadVideoById({videoId:p.getVideoData().video_id, startSeconds:from}); }catch(e){ return false; }
+    fresh();
+    var n=0, seeks=0;
+    (function fix(){
+      if(++n>16 || !H.rec) return;
+      var v=H.v;
+      if(v && v.readyState>=1 && Math.abs(v.currentTime-from)>2 && seeks<3){ seeks++; try{ p.seekTo(from,true); }catch(e){} }
+      setTimeout(fix,250);
+    })();
+    return true;
+  }
   function wipe(sb, cb){
     var k=sb.__kf, tries=0;
     (function go(){
@@ -608,7 +669,7 @@ class Hawk(
     say({t:'begin', title:document.title});
     // Hand over the setup pieces the player sent before Record, then make it fetch everything again from the start.
     live().forEach(function(sb){ var k=sb.__kf; say({t:'meta', id:k.id, kind:k.kind, mime:k.mime}); if(k.init) send(k,k.init,true); });
-    if (isFinite(v.duration)) { hush(v); wipeAll(function(){ try{ v.currentTime = seekable0(v); }catch(e){} fresh(); }); }
+    if (isFinite(v.duration)) { if (!reload(seekable0(v))) { hush(v); wipeAll(function(){ try{ v.currentTime = seekable0(v); }catch(e){} fresh(); }); } }
     else play(v, 1);
   }
   // Real time: the video element's own picture and sound, recorded while it really plays. Each player = one part.
@@ -658,7 +719,11 @@ class Hawk(
       tick(H.stallAt && now-H.stallAt>3000 ? 'wait' : 'rec', 1); return;
     }
     if (H.hold) { hush(v); tick('held', 1); return; }
-    if (H.fillTo!=null && cur >= H.fillTo + 1) { H.fillTo=null; H.hold=true; hush(v); say({t:'filled'}); return; }
+    // A missed part counts as caught only once playback really went through it: a player that jumps elsewhere on
+    // load (YouTube resumes where the person was watching) must not end the catch early.
+    if (H.fillTo!=null && cur >= H.fillFrom-1 && cur <= H.fillTo) H.fillSeen=true;
+    if (H.fillTo!=null && H.fillSeen && cur >= H.fillTo + 1) { H.fillTo=null; H.hold=true; hush(v); say({t:'filled'}); return; }
+    if (H.fillTo!=null && !H.fillSeen && now-H.fillAt>25000) { H.fillTo=null; H.hold=true; hush(v); say({t:'filled'}); return; }
     // The player won't fetch that part (some stop once they have the last piece): leave it, don't hang.
     if (H.fillTo!=null && now-H.fillAt>12000 && now-H.lastAppend>12000) { H.fillTo=null; H.hold=true; hush(v); say({t:'filled'}); return; }
     if (ahead > H.lastAhead+0.25) H.growAt=now; H.lastAhead=ahead; if(ahead>H.cap) H.cap=ahead;
@@ -708,9 +773,10 @@ class Hawk(
       }).catch(function(){ say({t:'err', msg:'blob'}); });
     } else if (d.indexOf('fill:')==0) {
       var p=d.split(':'), from=+p[1], to=+p[2], v=H.v; if(!v) return;
-      H.hold=false; H.ended=false; H.fillTo=to; H.fillAt=Date.now(); hush(v);
+      H.hold=false; H.ended=false; H.fillTo=to; H.fillFrom=from; H.fillSeen=false; H.fillAt=Date.now(); hush(v);
       var jump=function(){ try{ v.currentTime=from; }catch(x){} fresh(); };
-      if (p[3]=='1') wipeAll(jump); else jump();
+      // Only a cleared buffer needs YouTube's reload; a part it dropped by itself it fetches again on a seek.
+      if (p[3]=='1') { if (!reload(from)) wipeAll(jump); } else jump();
     } else if (d.indexOf('speed:')==0) {
       var s=+d.split(':')[1]||0; H.auto=!s; if(s) H.fixed=s;
     } else if (d=='stop') stopRec();

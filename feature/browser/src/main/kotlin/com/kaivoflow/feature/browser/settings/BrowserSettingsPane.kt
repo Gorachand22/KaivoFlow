@@ -422,7 +422,6 @@ fun BrowserSettingsPane() {
 
         Section("video", open, ::toggle, "Video & media", listOfNotNull(if (s.backgroundPlay) "Background play" else null, if (s.autoPictureInPicture) "Auto pop-out" else null, if (s.videoGestures) "Gestures" else null).joinToString(" · ").ifBlank { "Player options" }, Icons.Rounded.PlayCircle) {
             ToggleRow("Background play", "Videos and music keep playing with a notification when you leave the app or lock the phone", s.backgroundPlay, { v -> set { it.copy(backgroundPlay = v) } })
-            ToggleRow("Float the browser when leaving the app", "Press Home and the page keeps running in a small window you can move, resize or close (needs \"Display over other apps\")", s.floatOnLeave, { v -> set { it.copy(floatOnLeave = v) } })
             ToggleRow("Pop out video when leaving", "A full-screen video continues in a small window (picture-in-picture)", s.autoPictureInPicture, { v -> set { it.copy(autoPictureInPicture = v) } })
             ToggleRow("Player gestures", "Double-tap to skip, swipe for brightness, volume and seeking", s.videoGestures, { v -> set { it.copy(videoGestures = v) } })
             ChoiceRow("Double-tap skips", listOf(5, 10, 15, 30), s.seekSeconds, { "$it s" }) { v -> set { it.copy(seekSeconds = v) } }

@@ -126,7 +126,6 @@ sealed interface BrowserSheet {
     data object LongPressEditor : BrowserSheet
     data class HideElement(val hit: HitInfo) : BrowserSheet
     data class Preview(val url: String, val blockImages: Boolean) : BrowserSheet
-    data class Reader(val article: ReaderArticle) : BrowserSheet
     data object Grabber : BrowserSheet
     data class GroupPicker(val url: String?, val tabId: String?) : BrowserSheet
     /** Per-site panel: what is blocked, and every setting for this site. */
@@ -157,8 +156,6 @@ sealed interface BrowserSheet {
 /** "Sign in as …" chip shown over a page that has a password field and saved logins for its site. */
 data class LoginChip(val tabId: String, val host: String, val logins: List<com.kaivoflow.core.browser.SavedLogin>)
 
-/** A page reduced to its readable content, for reader mode. */
-data class ReaderArticle(val title: String, val site: String, val image: String?, val blocks: List<Pair<String, String>>, val url: String)
 
 sealed interface BrowserEvent {
     data class Message(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null) : BrowserEvent

@@ -120,7 +120,9 @@ class FloatingBrowserService : Service() {
         val p = WindowManager.LayoutParams(
             (screenW * 0.86f).toInt(), (screenH * 0.45f).toInt(),
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            // NOT_TOUCH_MODAL: even while it has focus (for typing) the window takes only touches inside it; a touch
+            // anywhere else goes to the app below and arrives here as ACTION_OUTSIDE, which hands focus back.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START

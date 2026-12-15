@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -258,11 +259,9 @@ fun BrowserScreen(
             viewModel.onPipChanged(inPip)
         }
         val leaveListener = Runnable {
+            // Home never opens the floating window by itself: only the menu's "Float" does.
             if (android.os.Build.VERSION.SDK_INT < 31 && viewModel.fullscreen.value != null && viewModel.settings.value.autoPictureInPicture) {
                 runCatching { activity?.enterPictureInPictureMode(pipParams(context, 16f / 9, autoEnter = false)) }
-            } else if (viewModel.fullscreen.value == null && viewModel.settings.value.floatOnLeave && com.kaivoflow.feature.browser.floating.FloatingBrowserService.canFloat(context)) {
-                // Home pressed on a web page: keep it going in the floating window.
-                viewModel.floatableTab()?.let { com.kaivoflow.feature.browser.floating.FloatingBrowserService.start(context, it) }
             }
         }
         ca?.addOnPictureInPictureModeChangedListener(pipListener)
@@ -517,6 +516,7 @@ fun BrowserScreen(
                 onPip = viewModel::requestPip,
                 onCommand = { js, cb -> viewModel.videoCommand(js, cb) },
                 onDownload = viewModel::downloadCurrentVideo,
+                onHawk = viewModel::hawkStart,
                 onRotate = {
                     activity?.let { a ->
                         a.requestedOrientation = if (a.requestedOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
@@ -525,6 +525,13 @@ fun BrowserScreen(
                 },
                 onExit = viewModel::onHideFullscreen,
             )
+            // Hawk recording from inside the fullscreen player: its bar shows over the video, above the seek bar.
+            hawk[current?.id]?.takeIf { !inPip }?.let { st ->
+                com.kaivoflow.feature.browser.ui.HawkBar(
+                    st, settings.hawkSpeed, onStop = viewModel::hawkStop, onCancel = viewModel::hawkCancel, onSpeed = viewModel::setHawkSpeed, onClose = viewModel::hawkDismiss,
+                    modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 560.dp).navigationBarsPadding().padding(bottom = 64.dp),
+                )
+            }
         }
         LaunchedEffect(fullscreen == null) {
             if (fullscreen == null) activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

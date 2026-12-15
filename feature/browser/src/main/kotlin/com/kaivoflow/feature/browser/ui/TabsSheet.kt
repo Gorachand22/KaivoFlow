@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -196,12 +197,8 @@ internal fun TabsSheetContent(
                         BrowserIconButton(if (asList) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList, if (asList) "Show as grid" else "Show as list", { set(!asList) }, size = 38, tint = colors.inkSecondary)
                     }
                     BrowserIconButton(Icons.Rounded.Search, "Search tabs", { searching = !searching; if (!searching) query = "" }, size = 38, tint = if (searching) accent else colors.inkSecondary)
-                    Text(
-                        "Close all",
-                        color = colors.velvetRose,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { actions.closeAll(incognito) }.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
+                    // An icon, like its neighbours, so a large system font can't break the label over lines.
+                    BrowserIconButton(Icons.Rounded.DeleteSweep, if (incognito) "Close all private tabs" else "Close all tabs", { actions.closeAll(incognito) }, size = 38, tint = colors.velvetRose)
                 }
                 if (searching) {
                     BasicTextField(

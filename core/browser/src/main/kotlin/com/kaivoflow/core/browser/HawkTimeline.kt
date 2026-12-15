@@ -50,6 +50,33 @@ object MediaPieces {
     /** The span of a media piece, or null when it carries no timing of its own (the rest of a piece cut in two). */
     fun span(b: ByteArray, init: InitInfo): Span? = if (init.webm) webmSpan(b, init) else mp4Span(b, init)
 
+    /**
+     * Where the last cluster (WebM) or moof (fMP4) in [b] begins, 0 if none does. Players such as YouTube hand a
+     * segment over in several appends; the time a piece covers is read again from here as more of it arrives.
+     */
+    fun lastUnit(b: ByteArray, init: InitInfo): Int {
+        var at = 0
+        if (init.webm) {
+            var p = 0
+            while (true) {
+                val c = el(b, p) ?: break
+                if (c.id != CLUSTER) break
+                at = p
+                if (c.unknownSize || c.end >= b.size) break
+                p = c.end.toInt()
+            }
+        } else {
+            var p = 0
+            while (p + 8 <= b.size) {
+                val (size, type, _) = box(b, p, b.size) ?: break
+                if (type == "moof") at = p
+                if (p + size >= b.size) break
+                p = (p + size).toInt()
+            }
+        }
+        return at
+    }
+
     // region fragmented MP4
 
     private val TOP = setOf("styp", "sidx", "moof", "mdat", "emsg", "prft", "free", "skip", "ftyp", "moov")
@@ -188,21 +215,31 @@ object MediaPieces {
         return InitInfo(webm = true, webmScaleNs = scale, width = w, height = h, length = length)
     }
 
+    /** Every cluster from the start of [b] on (one append may hold the end of one and the start of the next). */
     private fun webmSpan(b: ByteArray, init: InitInfo): Span? {
-        val c = el(b, 0) ?: return null
-        if (c.id != CLUSTER) return null
-        var tc = -1L; var maxRel = 0L
-        val end = if (c.unknownSize) b.size else c.end.coerceAtMost(b.size.toLong()).toInt()
-        walk(b, c.dataStart, end) { e ->
-            when (e.id) {
-                0xE7L -> tc = uint(b, e.dataStart, e.size.toInt())
-                0xA3L -> maxRel = maxOf(maxRel, blockRel(b, e.dataStart))
-                0xA0L -> walk(b, e.dataStart, e.end.toInt().coerceAtMost(end)) { g -> if (g.id == 0xA1L) maxRel = maxOf(maxRel, blockRel(b, g.dataStart)) }
+        var first = -1.0; var last = -1.0
+        var p = 0
+        while (true) {
+            val c = el(b, p) ?: break
+            if (c.id != CLUSTER) break
+            var tc = -1L; var maxRel = 0L
+            val end = if (c.unknownSize) b.size else c.end.coerceAtMost(b.size.toLong()).toInt()
+            walk(b, c.dataStart, end) { e ->
+                when (e.id) {
+                    0xE7L -> tc = uint(b, e.dataStart, e.size.toInt())
+                    0xA3L -> maxRel = maxOf(maxRel, blockRel(b, e.dataStart))
+                    0xA0L -> walk(b, e.dataStart, e.end.toInt().coerceAtMost(end)) { g -> if (g.id == 0xA1L) maxRel = maxOf(maxRel, blockRel(b, g.dataStart)) }
+                }
             }
+            if (tc >= 0) {
+                val s = tc * init.webmScaleNs / 1e9
+                if (first < 0) first = s
+                last = maxOf(last, (tc + maxRel) * init.webmScaleNs / 1e9 + 0.02)
+            }
+            if (c.unknownSize || c.end >= b.size) break
+            p = c.end.toInt()
         }
-        if (tc < 0) return null
-        val s = tc * init.webmScaleNs / 1e9
-        return Span(s, (tc + maxRel) * init.webmScaleNs / 1e9 + 0.02)
+        return if (first < 0) null else Span(first, last)
     }
 
     private fun blockRel(b: ByteArray, p: Int): Long {

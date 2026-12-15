@@ -64,7 +64,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.kaivoflow.core.browser.TabsState
 import com.kaivoflow.core.browser.UrlResolver
 import com.kaivoflow.core.design.KaivoTheme
-import com.kaivoflow.feature.browser.ReaderArticle
 import org.json.JSONObject
 
 /** Quick look at a link or image in a small, separate WebView, without leaving the page. */
@@ -106,58 +105,6 @@ internal fun PreviewSheetContent(url: String, blockImages: Boolean, userAgent: S
             modifier = Modifier.fillMaxWidth().weight(1f).padding(8.dp).clip(RoundedCornerShape(16.dp)),
         )
     }
-}
-
-/** Reader mode: the article alone, in a calm typeface, with adjustable size and theme. */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-internal fun ReaderSheetContent(article: ReaderArticle) {
-    val colors = KaivoTheme.colors
-    var size by rememberSaveable { mutableIntStateOf(18) }
-    var light by rememberSaveable { mutableStateOf(false) }
-    val html = remember(article, size, light) { readerHtml(article, size, light) }
-    Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.FormatSize, null, tint = colors.royalGold)
-            Spacer(Modifier.width(8.dp))
-            Text("Reader", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            BrowserIconButton(Icons.Rounded.TextDecrease, "Smaller text", { size = (size - 2).coerceAtLeast(12) })
-            BrowserIconButton(Icons.Rounded.TextIncrease, "Larger text", { size = (size + 2).coerceAtMost(32) })
-            Pill(if (light) "Light" else "Dark", light, { light = !light })
-        }
-        AndroidView(
-            factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = false; setBackgroundColor(android.graphics.Color.TRANSPARENT) } },
-            update = { it.loadDataWithBaseURL(article.url, html, "text/html", "utf-8", null) },
-            onRelease = { it.destroy() },
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        )
-    }
-}
-
-private fun readerHtml(a: ReaderArticle, size: Int, light: Boolean): String {
-    fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    val bg = if (light) "#faf6ee" else "#0f0f14"
-    val fg = if (light) "#1d1b18" else "#e9e6df"
-    val muted = if (light) "#6d675d" else "#8f8b84"
-    val body = buildString {
-        a.image?.let { append("<img src=\"").append(esc(it)).append("\">") }
-        a.blocks.forEach { (t, v) ->
-            when (t) {
-                "img" -> append("<img src=\"").append(esc(v)).append("\">")
-                "h1", "h2", "h3", "h4" -> append("<$t>").append(esc(v)).append("</$t>")
-                "li" -> append("<p>• ").append(esc(v)).append("</p>")
-                "blockquote" -> append("<blockquote>").append(esc(v)).append("</blockquote>")
-                "pre" -> append("<pre>").append(esc(v)).append("</pre>")
-                else -> append("<p>").append(esc(v)).append("</p>")
-            }
-        }
-    }
-    return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>body{background:$bg;color:$fg;font-family:Georgia,'Noto Serif',serif;font-size:${size}px;line-height:1.7;margin:0;padding:20px 22px 80px}
-        h1{font-size:1.6em;line-height:1.25;margin:.2em 0 .1em}.site{color:$muted;font-family:sans-serif;font-size:.75em;letter-spacing:.08em;text-transform:uppercase}
-        img{max-width:100%;border-radius:12px;margin:12px 0}blockquote{border-left:3px solid #d9a441;margin:1em 0;padding-left:14px;color:$muted}
-        pre{white-space:pre-wrap;font-size:.8em;background:rgba(127,127,127,.12);padding:12px;border-radius:10px}a{color:#d9a441}</style></head>
-        <body><div class="site">${esc(a.site)}</div><h1>${esc(a.title)}</h1>$body</body></html>"""
 }
 
 /** Grabber: paste page addresses, the browser fetches them and lists every file they link to. */

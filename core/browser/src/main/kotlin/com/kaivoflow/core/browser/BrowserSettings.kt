@@ -116,8 +116,6 @@ data class BrowserSettings(
     // Video & media
     val backgroundPlay: Boolean = false,
     val autoPictureInPicture: Boolean = true,
-    /** Leaving the app (Home) keeps the browser open in a small floating window over other apps. */
-    val floatOnLeave: Boolean = true,
     val videoGestures: Boolean = true,
     val seekSeconds: Int = 10,
     val autoplayMedia: Boolean = false,

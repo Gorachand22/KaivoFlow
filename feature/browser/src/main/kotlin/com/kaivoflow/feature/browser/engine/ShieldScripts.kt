@@ -25,8 +25,15 @@ internal object ShieldScripts {
     scr:${on(FingerprintApi.Screen)}, ua:${on(FingerprintApi.UserAgent)}, gl:${on(FingerprintApi.WebGL)}, gpu:${on(FingerprintApi.WebGPU)} };
   // Deterministic noise: the same input on the same site always gives the same answer.
   function h(i){ var t = (SEED ^ Math.imul(i | 0, 0x9E3779B1)) >>> 0; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
-  function def(o, p, get){ try { if (o) Object.defineProperty(o, p, { get: get, configurable: true, enumerable: true }); } catch(e) {} }
-  function wrap(o, p, fn){ try { var orig = o && o[p]; if (typeof orig !== 'function') return; var w = fn(orig); try { Object.defineProperty(w, 'name', { value: orig.name }); } catch(e) {} w.toString = function(){ return orig.toString(); }; o[p] = w; } catch(e) {} }
+  // Every replaced function must still read as built in, also through Function.prototype.toString.call(fn): bot
+  // checks (YouTube's and reCAPTCHA's BotGuard) look there, and a page that sees changed natives stops streaming.
+  var NATIVE = new WeakMap(), fts = Function.prototype.toString;
+  var mask = function toString(){ return fts.call(NATIVE.get(this) || this); };
+  NATIVE.set(mask, fts);
+  try { Object.defineProperty(Function.prototype, 'toString', { value: mask, writable: true, configurable: true, enumerable: false }); } catch(e) {}
+  function same(w, orig){ try { Object.defineProperty(w, 'name', { value: orig.name, configurable: true }); Object.defineProperty(w, 'length', { value: orig.length, configurable: true }); } catch(e) {} NATIVE.set(w, orig); }
+  function def(o, p, get){ try { if (!o) return; var od = Object.getOwnPropertyDescriptor(o, p); if (od && od.get) same(get, od.get); Object.defineProperty(o, p, { get: get, configurable: true, enumerable: od ? od.enumerable : true }); } catch(e) {} }
+  function wrap(o, p, fn){ try { var orig = o && o[p]; if (typeof orig !== 'function') return; var w = fn(orig); same(w, orig); o[p] = w; } catch(e) {} }
 
   // Canvas: a few low bits change, at positions chosen by the site's seed (Brave's canvas farbling).
   function noisePixels(d){ var n = d.length >> 2; if (!n) return; var step = 37 + Math.floor(h(1) * 61); for (var i = Math.floor(h(2) * step); i < n; i += step) { var k = i * 4 + (i % 3); d[k] = d[k] ^ (h(i) < 0.5 ? 1 : 0); } }

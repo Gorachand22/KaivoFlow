@@ -59,7 +59,7 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 import javax.inject.Inject
 
-// Long press menu and page tools: links, images, save page, reader, translate and more.
+// Long press menu and page tools: links, images, save page, translate and more.
 // Part of BrowserViewModel, kept in its own file. Extension functions: they work on the class itself.
 
 
@@ -173,20 +173,6 @@ fun BrowserViewModel.grabPageFiles() {
         }
         emit(BrowserEvent.Message(if (added > 0) "$added files found" else "No new files on this page"))
         openSheet(BrowserSheet.Captured)
-    }
-}
-
-
-fun BrowserViewModel.openReader() {
-    val id = currentId ?: return
-    val url = currentPage()?.url ?: return
-    dismissSheet()
-    engine.evaluate(id, com.kaivoflow.feature.browser.engine.PageScripts.READER_EXTRACT) { raw ->
-        val json = runCatching { org.json.JSONObject(org.json.JSONTokener(raw ?: "\"{}\"").nextValue() as String) }.getOrNull()
-        val parts = json?.optJSONArray("parts")
-        if (json == null || parts == null || parts.length() == 0) { emit(BrowserEvent.Message("No article found on this page")); return@evaluate }
-        val blocks = (0 until parts.length()).mapNotNull { i -> parts.optJSONObject(i)?.let { it.optString("t") to it.optString("v") } }
-        _sheet.value = BrowserSheet.Reader(ReaderArticle(json.optString("title"), json.optString("site"), json.optString("image").takeIf { it.startsWith("http") }, blocks, url))
     }
 }
 

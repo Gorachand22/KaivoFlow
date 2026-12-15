@@ -48,7 +48,6 @@ import com.kaivoflow.feature.browser.ui.LongPressSheetContent
 import com.kaivoflow.feature.browser.ui.MenuActions
 import com.kaivoflow.feature.browser.ui.MenuSheetContent
 import com.kaivoflow.feature.browser.ui.PreviewSheetContent
-import com.kaivoflow.feature.browser.ui.ReaderSheetContent
 import com.kaivoflow.feature.browser.ui.TabActions
 import com.kaivoflow.feature.browser.ui.TabsSheetContent
 import java.io.File
@@ -189,7 +188,6 @@ internal fun BrowserSheets(
                     toggleMaskSite = viewModel::toggleMaskForSite,
                     grabFiles = viewModel::grabPageFiles,
                     grabber = { viewModel.openSheet(BrowserSheet.Grabber) },
-                    reader = viewModel::openReader,
                     scriptsTile = { viewModel.openSheet(BrowserSheet.Automation) },
                     savePage = { viewModel.savePage(savedDir) },
                     readLater = { viewModel.readLater(context.filesDir) },
@@ -334,7 +332,6 @@ internal fun BrowserSheets(
                         userAgent = viewModel.currentTab?.let { viewModel.engine.peek(it.id)?.settings?.userAgentString },
                         onOpenInTab = { close(); viewModel.newTab(sheet.url, afterCurrent = true) },
                     )
-                    is BrowserSheet.Reader -> ReaderSheetContent(sheet.article)
                     BrowserSheet.Commands -> com.kaivoflow.feature.browser.ui.CommandPaletteContent(
                         commands = remember(menuActions, menuExtras) {
                             com.kaivoflow.feature.browser.ui.browserCommands(

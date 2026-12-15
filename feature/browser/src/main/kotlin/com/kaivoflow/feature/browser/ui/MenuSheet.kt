@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.BlurOff
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Folder
@@ -131,7 +130,6 @@ internal class MenuActions(
     val toggleMaskSite: () -> Unit,
     val grabFiles: () -> Unit,
     val grabber: () -> Unit,
-    val reader: () -> Unit,
     val scriptsTile: () -> Unit,
     val savePage: () -> Unit,
     val readLater: () -> Unit = {},
@@ -223,7 +221,6 @@ internal fun MenuSheetContent(
             Tile(Icons.Rounded.FindInPage, "Find in page", actions.find, enabled = web),
             Tile(Icons.Rounded.DesktopWindows, "Desktop site", actions.toggleDesktop, highlight = desktopMode, enabled = web),
             Tile(Icons.Rounded.BlurOn, "Media mask", actions.toggleMask, highlight = maskOn),
-            Tile(Icons.AutoMirrored.Rounded.MenuBook, "Reader", actions.reader, enabled = web),
             Tile(Icons.Rounded.Radar, "Grab files", actions.grabFiles, enabled = web),
             Tile(Icons.Rounded.Code, "Scripts", actions.scriptsTile),
         ) + listOfNotNull(

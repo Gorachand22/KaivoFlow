@@ -64,7 +64,6 @@ internal fun browserCommands(
     Command("Forward", "Page", Icons.Rounded.ArrowForward, "next", a.forward),
     Command("Reload", "Page", Icons.Rounded.Refresh, "refresh", a.reload),
     Command("Find in page", "Page", Icons.Rounded.Search, "search text", a.find),
-    Command("Reader view", "Page", Icons.Rounded.ChromeReaderMode, "read article", a.reader),
     Command("Translate page", "Page", Icons.Rounded.Translate, "language", a.translate),
     Command("Desktop site", "Page", Icons.Rounded.Computer, "user agent", a.toggleDesktop),
     Command("Share page", "Page", Icons.Rounded.Share, "send", a.share),
@@ -116,7 +115,7 @@ internal fun rankCommands(commands: List<Command>, query: String): List<Command>
             t.contains(q) -> 2
             c.keywords.split(' ').any { it.startsWith(q) } -> 3
             c.group.lowercase().startsWith(q) -> 4
-            // Initials: "rv" → Reader view.
+            // Initials: "pt" → Private tab.
             t.split(' ').mapNotNull { it.firstOrNull() }.joinToString("").startsWith(q) -> 5
             else -> 99
         }
@@ -144,7 +143,7 @@ internal fun CommandPaletteContent(commands: List<Command>, onRun: (Command) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Search, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
-                    Box(Modifier.weight(1f)) { if (query.isEmpty()) Text("Reader, PDF, private tab…", color = colors.inkMuted, fontSize = 16.sp); inner() }
+                    Box(Modifier.weight(1f)) { if (query.isEmpty()) Text("PDF, private tab, settings…", color = colors.inkMuted, fontSize = 16.sp); inner() }
                 }
             },
         )
