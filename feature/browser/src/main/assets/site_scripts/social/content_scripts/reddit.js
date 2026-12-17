@@ -204,7 +204,8 @@
         maxLength = maxLength || 80;
         var clean = text
             .replace(/https?:\/\/\S+/gi, '')
-            .replace(/[#@][\w_]+/gi, '')
+            .replace(/#+(?=[\w\u0080-\uffff])/g, '') // keep hashtag words, drop only the # sign
+            .replace(/@[\w_]+/gi, '')
             .replace(/[<>:"/\\|?*#~&+=;`^{}[\]]/g, '')
             .replace(/\s+/g, ' ')
             .trim();

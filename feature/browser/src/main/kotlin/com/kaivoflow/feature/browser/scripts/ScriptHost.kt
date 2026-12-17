@@ -287,7 +287,7 @@ class ScriptHost @Inject constructor(
     companion object {
         const val SOCIAL_PACK = "social"
         /** Bump when the bundled scripts change, so installed copies are refreshed. */
-        const val SOCIAL_PACK_REVISION = 7
+        const val SOCIAL_PACK_REVISION = 8
         /** How long a file may download without a single new byte before it is restarted. */
         private const val STALL_MS = 40_000L
     }

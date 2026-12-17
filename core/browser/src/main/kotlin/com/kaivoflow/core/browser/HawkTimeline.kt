@@ -356,19 +356,34 @@ object HawkTimeline {
                 if (better(q[p.gen], q[o.gen]) || (!better(q[o.gen], q[p.gen]) && p.seq > o.seq)) slots[same] = p
             }
         }
+        // Walk the clock: at each point take, of the pieces that reach past it, the best quality; at equal quality the
+        // one that simply goes on from here (no cut), then the one reaching furthest. So two qualities whose pieces
+        // are cut at different seconds never take turns, and no second that some piece holds is left out.
+        val sorted = slots.sortedBy { it.start }
+        val active = ArrayList<Piece>()
         val out = ArrayList<Piece>()
-        var cursor = Double.NEGATIVE_INFINITY
-        for (p in slots.sortedBy { it.start }) {
-            val s = p.start!!; val e = p.end!!
-            if (e <= cursor + 0.05) continue // already covered
-            if (s < cursor - 0.3) {
-                // Overlaps the last piece: keep whichever is better for this stretch.
-                val last = out.last()
-                if (better(q[p.gen], q[last.gen]) && kotlin.math.abs(s - last.start!!) < 0.3) { out[out.size - 1] = p; cursor = e }
-                continue
+        var cursor = sorted.first().start!!
+        var next = 0
+        while (true) {
+            while (next < sorted.size && sorted[next].start!! <= cursor + 0.3) active += sorted[next++]
+            active.removeAll { it.end!! <= cursor + 0.05 }
+            if (active.isEmpty()) { if (next >= sorted.size) break; cursor = sorted[next].start!!; continue } // a hole
+            val c = cursor
+            val pick = active.reduce { a, b ->
+                when {
+                    better(q[a.gen], q[b.gen]) -> a
+                    better(q[b.gen], q[a.gen]) -> b
+                    (a.start!! >= c - 0.3) != (b.start!! >= c - 0.3) -> if (a.start!! >= c - 0.3) a else b
+                    kotlin.math.abs(a.end!! - b.end!!) > 0.05 -> if (a.end!! > b.end!!) a else b
+                    else -> if (a.seq >= b.seq) a else b
+                }
             }
-            out += p
-            cursor = maxOf(cursor, e)
+            active.remove(pick)
+            // It starts back inside what is already chosen (the file is cut over to it there, see [runs]): pieces it
+            // holds from their very start are left out.
+            while (out.isNotEmpty() && out.last().start!! >= pick.start!! - 0.3) out.removeAt(out.size - 1)
+            out += pick
+            cursor = maxOf(cursor, pick.end!!)
         }
         return out
     }
@@ -407,10 +422,19 @@ object HawkTimeline {
         return coverage(low, 0.6).filter { it.endInclusive - it.start >= min }
     }
 
-    /** Consecutive chosen pieces of one setup: each run becomes one file. */
+    /**
+     * Consecutive chosen pieces of one setup that follow each other in time: each run becomes one file. A jump (a hole,
+     * or a piece that starts back inside the last one) starts a new run, because a file is read as one unbroken stretch
+     * and only a run's start is placed on the recording's clock.
+     */
     fun runs(chosen: List<Piece>): List<List<Piece>> {
         val out = ArrayList<MutableList<Piece>>()
-        for (p in chosen) if (out.isNotEmpty() && out.last().last().gen == p.gen) out.last() += p else out += mutableListOf(p)
+        for (p in chosen) {
+            val prev = out.lastOrNull()?.last()
+            val follows = prev != null && prev.gen == p.gen &&
+                (prev.end == null || p.start == null || kotlin.math.abs(p.start - prev.end) <= 0.3)
+            if (follows) out.last() += p else out += mutableListOf(p)
+        }
         return out
     }
 }

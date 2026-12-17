@@ -106,6 +106,9 @@ class Hawk(
         var startAt = 0.0
         var rounds = 0
         val tried = HashMap<Long, Int>()
+        /** When everything from start to end was first seen caught (0 = not yet), and whether saving was asked for. */
+        var completeSince = 0L
+        var endAsked = false
     }
 
     private val sessions = HashMap<String, Session>()
@@ -284,6 +287,13 @@ class Hawk(
                     // A part behind the play position was skipped (a seek): go back for it now, while the player
                     // still loads; once a player has loaded its last piece, many won't fetch the middle again.
                     if (!s.filling && !s.capture && dur > 0 && m.optString("state") != "held") behind(s, cur)?.let { g -> main.post { fillNow(tabId, s, g, "fill") } }
+                    // Every second up to the end is already caught: save now instead of playing out the rest. Two
+                    // seconds of quiet first, so a last piece the player hands over in parts has fully arrived.
+                    if (!s.filling && !s.capture && !s.endAsked && dur > 0 && complete(s)) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (s.completeSince == 0L) s.completeSince = now
+                        else if (now - s.completeSince >= 2_000) { s.endAsked = true; android.util.Log.d("KaivoHawkDbg", "complete at $cur of $dur"); next(tabId) }
+                    } else s.completeSince = 0L
                 }
                 publish(tabId) {
                     it.copy(
@@ -295,7 +305,7 @@ class Hawk(
                     )
                 }
             }
-            "end", "filled" -> if (s.armed && fid == s.recFid && !s.capture) { s.filling = false; next(tabId) }
+            "end", "filled" -> if (s.armed && fid == s.recFid && !s.capture) { android.util.Log.d("KaivoHawkDbg", "got ${m.optString("t")}"); s.filling = false; next(tabId) }
             "err" -> if (fid == s.recFid) when (m.optString("msg")) {
                 "blob" -> if (s.armed) toCapture(tabId, s)
                 "capture" -> { s.armed = false; toRec(s, "stop"); io.execute { reset(s) }; fail(tabId, "This video can't be recorded: the site doesn't allow copying it (it comes from another site or is protected). Try Files found (⬇) or 🐻 Bear.") }
@@ -325,6 +335,7 @@ class Hawk(
         if (onward) publish(tabId) { it.copy(state = "rec", note = null) }
         else publish(tabId) { it.copy(state = kind, note = if (kind == "fill") "Catching a part that was missed (${clock(range.start)}–${clock(range.endInclusive)})" else "Catching ${clock(range.start)}–${clock(range.endInclusive)} again in better quality") }
         // Only a better-quality pass clears the player's buffer; a missed part is simply not in it.
+        android.util.Log.d("KaivoHawkDbg", "fillNow $kind $range")
         toRec(s, "fill:${range.start}:${range.endInclusive}:${if (kind == "quality") 1 else 0}")
     }
 
@@ -354,6 +365,13 @@ class Hawk(
         s.tried[pick.first.start.toLong()] = (s.tried[pick.first.start.toLong()] ?: 0) + 1
         s.rounds++
         return pick
+    }
+
+    /** io thread: every second from the start to the end is caught, picture and sound. */
+    private fun complete(s: Session): Boolean {
+        if (s.pieces.isEmpty() || s.duration <= 0 || s.whole != null) return false
+        val kinds = s.gens.map { if (it.kind == 2) 2 else 1 }.distinct()
+        return kinds.all { k -> HawkTimeline.gaps(HawkTimeline.coverage(asPieces(s, k)), s.startAt, s.duration - 0.6, 0.5).isEmpty() }
     }
 
     private fun asPieces(s: Session, kind: Int) = s.pieces.filter { (if (it.gen.kind == 2) 2 else 1) == kind }
@@ -436,6 +454,7 @@ class Hawk(
         s.gens.clear(); s.sbGen.clear(); s.sbLast.clear(); s.pieces.clear(); s.tried.clear()
         s.capFiles.clear()
         s.seq = 0; s.mediaBytes = 0; s.whole = null; s.duration = 0.0; s.startAt = 0.0; s.rounds = 0
+        s.completeSince = 0L; s.endAsked = false
     }
 
     private fun finish(tabId: String) {
@@ -487,6 +506,7 @@ class Hawk(
         }
         if (s.pieces.isEmpty()) error("Nothing was recorded. Play the video, then tap Record again.")
         val heights = s.gens.associate { it.id to (it.info?.height ?: 0) }
+        s.pieces.sortedBy { it.start ?: -1.0 }.chunked(12).forEach { c -> android.util.Log.d("KaivoHawkDbg", c.joinToString(" ") { "k${it.gen.kind}g${it.gen.id}h${heights[it.gen.id]}#${it.seq}:${"%.2f".format(it.start ?: -1.0)}-${"%.2f".format(it.end ?: -1.0)}" }) }
         // Picture (or picture+sound in one) and sound, each rebuilt from the best piece for every moment.
         fun runsOf(kind: Int): List<MediaMux.Stretch> {
             val chosen = HawkTimeline.choose(asPieces(s, kind), heights)
@@ -508,7 +528,7 @@ class Hawk(
                         }
                     }
                 }
-                MediaMux.Stretch(runFile, run.firstNotNullOfOrNull { it.start })
+                MediaMux.Stretch(runFile, run.firstNotNullOfOrNull { it.start }).also { android.util.Log.d("KaivoHawkDbg", "run k$kind g${gen.id}h${heights[gen.id]} ${run.first().start}-${run.last().end} n=${run.size}") }
             }
         }
         val video = if (s.gens.any { it.kind != 2 }) runsOf(1) else emptyList()
@@ -615,15 +635,21 @@ class Hawk(
   // YouTube's player keeps its own list of what it has loaded: once its buffer is cleared behind its back it never
   // fetches that part again. Its own API reloads the video from any second instead (new buffers, every piece again).
   function ytp(){ try{ var p=document.getElementById('movie_player'); return p&&p.loadVideoById&&p.getVideoData&&p.getVideoData().video_id?p:null; }catch(e){ return null; } }
+  // On phones it plays a low quality by itself: ask it for the best one up to 1080p (4K would make a film several GB
+  // and can't be fetched 16× as fast anyway).
+  function ytBest(p){ try{ var l=p.getAvailableQualityLevels()||[], o=['hd1080','hd720','large','medium'];
+    for(var i=0;i<o.length;i++) if(l.indexOf(o[i])>=0){ if(p.getPlaybackQuality()!==o[i]) p.setPlaybackQualityRange(o[i],o[i]); return; } }catch(e){} }
   // It may then jump to where the person was watching, so it is sent back to [from] through its own seekTo.
   function reload(from){
     var p=ytp(); if(!p) return false;
     from=Math.max(0,from);
+    ytBest(p);
     try{ p.loadVideoById({videoId:p.getVideoData().video_id, startSeconds:from}); }catch(e){ return false; }
     fresh();
     var n=0, seeks=0;
     (function fix(){
       if(++n>16 || !H.rec) return;
+      if(n<=8) ytBest(p);
       var v=H.v;
       if(v && v.readyState>=1 && Math.abs(v.currentTime-from)>2 && seeks<3){ seeks++; try{ p.seekTo(from,true); }catch(e){} }
       setTimeout(fix,250);
@@ -643,8 +669,22 @@ class Hawk(
     })();
   }
   function wipeAll(cb){ var list=live(), n=list.length; if(!n){ cb(); return; } list.forEach(function(sb){ wipe(sb, function(){ if(--n==0) cb(); }); }); }
-  function play(v, r){ try{ v.muted=true; if(v.playbackRate!==r) v.playbackRate=r; }catch(e){} if(v.paused&&!v.ended){ var p=v.play(); if(p&&p.catch) p.catch(function(){}); } }
-  function hush(v){ try{ if(!v.paused) v.pause(); if(v.playbackRate!==1) v.playbackRate=1; }catch(e){} }
+  // Players pick quality from how long their buffer lasts at the current speed: at 16× they think it runs dry and drop
+  // to the lowest quality. While recording, the player sees 1× (and no speed changes); Hawk sets the real speed.
+  var RD = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate');
+  function rate(v){ try{ return RD.get.call(v); }catch(e){ return 1; } }
+  function setRate(v, r){ try{ if(rate(v)!==r) RD.set.call(v, r); }catch(e){} }
+  function mask(v){
+    if(!RD || v.__kfRate) return;
+    v.__kfRate = { page: rate(v) };
+    try{ Object.defineProperty(v, 'playbackRate', { configurable:true, enumerable:RD.enumerable,
+      get: function(){ return this.__kfRate ? this.__kfRate.page : rate(this); },
+      set: function(x){ if(this.__kfRate) this.__kfRate.page = +x || 1; else setRate(this, x); } }); }catch(e){ v.__kfRate = null; }
+  }
+  function unmask(v){ var m=v&&v.__kfRate; if(!m) return; v.__kfRate=null; try{ delete v.playbackRate; }catch(e){} setRate(v, m.page||1); }
+  window.addEventListener('ratechange', function(e){ if(e.target && e.target.__kfRate) e.stopImmediatePropagation(); }, true);
+  function play(v, r){ try{ v.muted=true; setRate(v, r); }catch(e){} if(v.paused&&!v.ended){ var p=v.play(); if(p&&p.catch) p.catch(function(){}); } }
+  function hush(v){ try{ if(!v.paused) v.pause(); setRate(v, 1); }catch(e){} }
   function bind(v){
     if(H.bound===v) return; H.bound=v;
     if(H.muted===null) H.muted=v.muted;
@@ -661,10 +701,10 @@ class Hawk(
   function fresh(){ var now=Date.now(); H.mode='fill'; H.growAt=now; H.lastAhead=0; H.stuck=0; H.lastAppend=now; }
   function startRec(cfg){
     H.bin = cfg.bin!==0; H.auto = !cfg.speed; H.fixed = cfg.speed || 4;
-    H.hold=false; H.ended=false; H.fillTo=null; H.capMode=false; H.cap=0; H.maxR=16; H.dropAt=0;
+    H.hold=false; H.ended=false; H.fillTo=null; H.capMode=false; H.cap=0; H.maxR=16; H.dropAt=0; H.lastH=0;
     var v = H.v = best();
     if(!v){ say({t:'err', msg:'gone'}); return; }
-    bind(v); H.target=v.videoHeight||0;
+    bind(v); mask(v); H.target=v.videoHeight||0;
     H.rec = true; fresh();
     say({t:'begin', title:document.title});
     // Hand over the setup pieces the player sent before Record, then make it fetch everything again from the start.
@@ -699,13 +739,13 @@ class Hawk(
   function stopRec(){
     if(H.capMode && H.recd) capEnd();
     H.rec=false; H.hold=false; H.fillTo=null; H.capMode=false;
-    var v=H.v; if(v){ try{ v.playbackRate=1; if(H.muted!==null) v.muted=H.muted; }catch(e){} }
+    var v=H.v; if(v){ unmask(v); try{ if(H.muted!==null) v.muted=H.muted; }catch(e){} }
     H.muted=null;
   }
   setInterval(function(){
     if (!H.rec) return;
     var v=H.v;
-    if(!v || !v.isConnected){ v=H.v=best(); if(!v) return; bind(v);
+    if(!v || !v.isConnected){ if(v) unmask(v); v=H.v=best(); if(!v) return; bind(v); if(!H.capMode) mask(v);
       if(H.capMode){ var o=H.recd; H.recd=null; if(o) try{ o.stop(); }catch(e){} capStart(v); play(v,1); } }
     var now=Date.now(), cur=v.currentTime, dur=v.duration, ahead=aheadOf(v), isLive=dur===Infinity, h=v.videoHeight||0;
     function tick(state, r){ say({t:'tick', cur:cur, dur:isFinite(dur)?dur:-1, live:isLive, start:seekable0(v), rate:r, auto:H.auto, ahead:ahead, state:state, h:h, capSec:H.capSec, title:document.title}); }
@@ -732,8 +772,12 @@ class Hawk(
     // Pulse: let the site fill the player's buffer while paused (at 1×, so the player keeps full quality), then play
     // through it fast, and pause again before it runs dry. A slow internet only makes the pauses longer.
     // A chosen speed is the most it may go; the player's buffer decides how fast it safely can.
-    var R = isLive ? 1 : Math.min(H.auto ? H.maxR : H.fixed, pow2(H.cap/4));
-    if (!isLive && H.mode=='run' && h && H.target && h<H.target && now-H.dropAt>5000) { H.dropAt=now; H.maxR=Math.max(1,R/2); H.fixed=Math.min(H.fixed,H.maxR); H.mode='fill'; H.growAt=now; }
+    var R = isLive ? 1 : Math.min(H.auto ? 16 : H.fixed, H.maxR, pow2(H.cap/4));
+    // The quality just went down while playing fast: ease off (the site may not keep up). Only a new drop counts, not
+    // a lower quality that stays (the site may simply offer no more), and after 20 s without one the speed comes back.
+    if (!isLive && H.mode=='run' && h && H.lastH && h<H.lastH && h<H.target && now-H.dropAt>5000) { H.dropAt=now; H.maxR=Math.max(1,R/2); H.mode='fill'; H.growAt=now; }
+    else if (H.maxR<16 && now-H.dropAt>20000) { H.maxR*=2; H.dropAt=now; }
+    if (h) H.lastH=h;
     if (isLive) H.mode='run';
     else if (H.mode=='run') { if(!atEnd && ahead < R*2.5) { H.mode='fill'; H.growAt=now; } }
     else if (atEnd || ahead >= Math.max(R*4+2, 3) || (ahead >= R*2.5 && now-H.growAt>2500)) H.mode='run';

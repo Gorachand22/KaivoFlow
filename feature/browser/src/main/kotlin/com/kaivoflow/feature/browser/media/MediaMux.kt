@@ -182,6 +182,8 @@ object MediaMux {
         private var prefix = ByteArray(0)
         /** Added to this stretch's own sample times to put them on the recording's clock. */
         private var shift = 0L
+        /** Where the next stretch starts on the recording's clock: this one stops there (the later one takes over). */
+        private var cutUs = Long.MAX_VALUE
         var done = false; private set
         var time = 0L; private set
         var sync = false; private set
@@ -199,6 +201,8 @@ object MediaMux {
                 if (e.sampleTime < 0) { e.release(); continue }
                 // Its first sample sits at its start on the recording's clock; without one it follows the last.
                 shift = (r.startUs ?: if (maxUs == Long.MIN_VALUE) e.sampleTime else maxUs + 20_000) - e.sampleTime
+                // Only cut when the next one really starts later: one that starts at or before this one is not a takeover.
+                cutUs = runs.getOrNull(at + 1)?.startUs?.takeIf { it > e.sampleTime + shift } ?: Long.MAX_VALUE
                 ex = e
                 // A stretch with a setup other than the track's carries its own in each keyframe.
                 val setup = setupOf(r.format)
@@ -207,7 +211,13 @@ object MediaMux {
             }
             done = true
         }
-        private fun load() { val e = ex ?: return; time = e.sampleTime + shift; sync = e.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0 }
+        private fun load() {
+            val e = ex ?: return
+            time = e.sampleTime + shift; sync = e.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+            // Reached the next stretch's start: what is left here is in the next one too. Leaving the tail out (in decode
+            // order) never breaks a picture; the next stretch opens on a keyframe.
+            if (time >= cutUs - 1_000) nextRun()
+        }
         fun sampleSize(): Int = ex?.sampleSize?.toInt()?.coerceAtLeast(0) ?: 0
         fun prefixFor(): ByteArray = if (sync) prefix else ByteArray(0)
         fun read(buf: ByteBuffer): Int {

@@ -116,6 +116,35 @@ class HawkTimelineTest {
         assertEquals(3, HawkTimeline.runs(chosen).size)
     }
 
+    @Test fun `a piece that overlaps the last one but reaches further is kept, so no time is lost`() {
+        val heights = mapOf(1 to 1080, 2 to 184)
+        // 70-80 in 1080p, then the player switched and sent 76-100 in a lower quality, then 100-110 in 1080p again.
+        val pieces = listOf(p(1, 1, 60.0, 70.0, 9000), p(1, 2, 70.0, 80.0, 9000), p(2, 3, 76.0, 100.0, 500), p(1, 4, 100.0, 110.0, 9000))
+        val chosen = HawkTimeline.choose(pieces, heights)
+        assertEquals(listOf(60.0, 70.0, 76.0, 100.0), chosen.map { it.start })
+        // Every second between 60 and 110 is in the chosen pieces.
+        assertEquals(listOf(60.0..110.0), HawkTimeline.coverage(chosen))
+        // The overlapping piece opens its own stretch (the join cuts the one before where it starts).
+        assertEquals(listOf(listOf(1L, 2L), listOf(3L), listOf(4L)), HawkTimeline.runs(chosen).map { r -> r.map { it.seq } })
+    }
+
+    @Test fun `two qualities cut at different seconds do not take turns`() {
+        val heights = mapOf(1 to 1080, 2 to 720)
+        // 1080p in 2 s pieces for 0-20, 720p in 3 s pieces from 9 to 30 (another quality, cut elsewhere).
+        val hi = (0 until 10).map { p(1, it.toLong(), it * 2.0, it * 2.0 + 2, 9000) }
+        val lo = (0 until 7).map { p(2, 100L + it, 9.0 + it * 3, 12.0 + it * 3, 3000) }
+        val chosen = HawkTimeline.choose(hi + lo, heights)
+        // All of 1080p first, then 720p only where 1080p ends: one switch, no time lost.
+        assertEquals(listOf(listOf(1), listOf(2)), HawkTimeline.runs(chosen).map { r -> r.map { it.gen }.distinct() })
+        assertEquals(listOf(0.0..30.0), HawkTimeline.coverage(chosen))
+        assertEquals(18.0, chosen.first { it.gen == 2 }.start!!, 1e-9)
+    }
+
+    @Test fun `a hole inside one quality starts a new stretch`() {
+        val chosen = HawkTimeline.choose(listOf(p(1, 1, 0.0, 10.0), p(1, 2, 10.0, 20.0), p(1, 3, 40.0, 50.0)))
+        assertEquals(listOf(listOf(1L, 2L), listOf(3L)), HawkTimeline.runs(chosen).map { r -> r.map { it.seq } })
+    }
+
     @Test fun `gaps and coverage`() {
         val pieces = listOf(p(1, 1, 0.0, 10.0), p(1, 2, 10.0, 20.0), p(1, 3, 50.0, 60.0))
         val cov = HawkTimeline.coverage(pieces)

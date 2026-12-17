@@ -588,7 +588,7 @@
 
                 var clean = text
                     .replace(/https?:\/\/\S+/gi, '')             // Remove URLs
-                    .replace(/#[a-zA-Z0-9_\u0080-\uffff]+/g, '') // Remove hashtags
+                    .replace(/#+(?=[a-zA-Z0-9_\u0080-\uffff])/g, '') // Keep hashtag words, drop only the # sign
                     .replace(/@[a-zA-Z0-9_\u0080-\uffff]+/g, '') // Remove mentions
                     .replace(/[\\\/:\*\?"<>\|]/g, ' ')           // Strip invalid Windows characters
                     .replace(/[\r\n\t]+/g, ' ')                  // Flatten newlines
