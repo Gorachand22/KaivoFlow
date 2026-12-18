@@ -1,5 +1,6 @@
 *.iml
 .gradle
+.tmp
 .serena
 /local.properties
 /.idea/caches
@@ -20,3 +21,4 @@ output.json
 .cxx
 *.hprof
 captures
+.mcp.json

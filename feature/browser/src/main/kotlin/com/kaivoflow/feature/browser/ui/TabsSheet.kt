@@ -67,8 +67,10 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Workspaces
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +93,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,6 +140,8 @@ internal class TabActions(
     val duplicateGroup: (String) -> Unit = {},
     val closeTabs: (Collection<String>) -> Unit = {},
     val bookmarkTabs: (Collection<String>) -> Unit = {},
+    val browserMcpEnabled: (String) -> Boolean = { false },
+    val browserMcp: (String, Boolean) -> Boolean = { _, _ -> false },
 )
 
 @Composable
@@ -292,6 +299,7 @@ private fun GroupView(group: TabGroup, members: List<BrowserTab>, tabs: TabsStat
     var name by remember(group.id) { mutableStateOf(group.name) }
     var menu by remember { mutableStateOf(false) }
     var showColors by remember { mutableStateOf(false) }
+    val mcpEnabled = actions.browserMcpEnabled(group.id)
     // "Select tabs": tick tabs, then act on all of them from the bar at the bottom.
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
@@ -326,6 +334,19 @@ private fun GroupView(group: TabGroup, members: List<BrowserTab>, tabs: TabsStat
                         MenuItem("Edit group name", Icons.Rounded.Edit) { menu = false; runCatching { nameFocus.requestFocus() } }
                         MenuItem("Edit group colour", Icons.Rounded.Palette) { menu = false; showColors = true }
                         MenuItem("New tab in group", Icons.Rounded.Add) { menu = false; actions.newTabInGroup(group.id) }
+                        if (!group.incognito) {
+                            if (mcpEnabled) {
+                                MenuItem("Disable Browser MCP", Icons.Rounded.VisibilityOff) {
+                                    menu = false
+                                    actions.browserMcp(group.id, false)
+                                }
+                            } else {
+                                MenuItem("Enable Browser MCP", Icons.Rounded.Public) {
+                                    menu = false
+                                    actions.browserMcp(group.id, true)
+                                }
+                            }
+                        }
                         MenuItem("Sort tabs by site", Icons.AutoMirrored.Rounded.Sort) { menu = false; actions.sortGroup(group.id) }
                         MenuItem("Reload all", Icons.Rounded.Refresh) { menu = false; actions.reloadGroup(group.id) }
                         MenuItem("Bookmark all tabs", Icons.Rounded.BookmarkAdd) { menu = false; actions.bookmarkGroup(group.id) }

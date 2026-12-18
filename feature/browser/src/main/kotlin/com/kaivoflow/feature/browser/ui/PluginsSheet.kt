@@ -44,13 +44,33 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.requiredWidthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -60,9 +80,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +93,11 @@ import com.kaivoflow.core.browser.BearChoice
 import com.kaivoflow.core.browser.PluginId
 import com.kaivoflow.core.browser.formatBytes
 import com.kaivoflow.core.design.KaivoTheme
+import com.kaivoflow.feature.browser.mcp.BrowserMcpOAuthStore
+import com.kaivoflow.feature.browser.mcp.BrowserMcpPermissionMode
 import com.kaivoflow.feature.browser.plugins.BearContext
+import com.kaivoflow.feature.browser.plugins.FrpConfig
+import com.kaivoflow.feature.browser.plugins.FrpRuntimeState
 import com.kaivoflow.feature.browser.plugins.PluginState
 import com.kaivoflow.feature.browser.plugins.PluginsViewModel
 
@@ -85,15 +112,122 @@ private fun GlassCard(modifier: Modifier = Modifier, accent: Color = KaivoTheme.
 }
 
 @Composable
-private fun SmallButton(text: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
+private fun SmallButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+) {
     val colors = KaivoTheme.colors
+    val bg = when {
+        primary -> colors.royalGold.copy(alpha = if (enabled) 1f else 0.38f)
+        danger -> colors.statusError.copy(alpha = if (enabled) 0.14f else 0.06f)
+        else -> colors.surfaceElevated
+    }
+    val fg = when {
+        primary -> Color.Black
+        danger -> colors.statusError
+        else -> colors.inkPrimary
+    }
+    val border = when {
+        danger -> BorderStroke(1.dp, colors.statusError.copy(alpha = 0.35f))
+        !primary -> BorderStroke(1.dp, colors.hairline)
+        else -> null
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(if (primary) colors.royalGold.copy(alpha = if (enabled) 1f else 0.4f) else colors.surfaceElevated)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        modifier
+            .defaultMinSize(minHeight = 38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .then(if (border != null) Modifier.border(border, RoundedCornerShape(12.dp)) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        icon?.let { Icon(it, null, tint = if (primary) Color.Black else colors.inkPrimary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
-        Text(text, color = if (primary) Color.Black else colors.inkPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+        icon?.let {
+            Icon(it, null, tint = fg, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            color = fg,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.4f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+        Text(text, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+private fun CopyableEndpointBox(
+    label: String,
+    value: String,
+    valueColor: Color,
+    canCopy: Boolean = true,
+) {
+    val colors = KaivoTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, color = colors.inkMuted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.weight(1f)) {
+                SelectionContainer {
+                    Text(
+                        value,
+                        color = valueColor,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (canCopy) {
+                SmallButton(
+                    text = if (copied) "Copied" else "Copy",
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(value))
+                        copied = true
+                        scope.launch { delay(1800); copied = false }
+                    },
+                    modifier = Modifier.requiredWidthIn(min = 78.dp),
+                    primary = copied,
+                    icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                )
+            }
+        }
     }
 }
 
@@ -106,6 +240,10 @@ internal fun PluginsSheetContent(onOpenBear: () -> Unit, onOpenTorrents: () -> U
     val colors = KaivoTheme.colors
     val states by vm.states.collectAsState()
     val settings by vm.settings.collectAsState()
+    val frpConfig by vm.frpConfig.collectAsState()
+    val frpRuntime by vm.frpRuntime.collectAsState()
+    val browserMcpAccess by vm.browserMcpAccessState.collectAsState()
+    val oauthClients by vm.oauthClients.collectAsState()
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).navigationBarsPadding()) {
         SheetTitle("Plugins", "Install only what you need. Engines come from their official releases.") {
             BrowserIconButton(Icons.Rounded.Refresh, "Check for updates", vm::checkNow)
@@ -115,9 +253,34 @@ internal fun PluginsSheetContent(onOpenBear: () -> Unit, onOpenTorrents: () -> U
                 PluginCard(id, states[id] ?: PluginState(), onInstall = { vm.install(id) }, onRemove = { vm.remove(id) }, onCancel = { vm.cancel(id) }, onOpen = when (id) { PluginId.Bear -> onOpenBear; PluginId.Torrent -> onOpenTorrents; else -> null })
             }
             item {
+                FrpTunnelSettingsCard(
+                    installed = states[PluginId.Frp]?.installed == true,
+                    config = frpConfig,
+                    runtime = frpRuntime,
+                    onSaveAndTest = vm::saveAndTestFrp,
+                    onStart = vm::startFrp,
+                    onStop = vm::stopFrp,
+                    onClearLogs = vm::clearFrpLogs,
+                )
+            }
+            item {
+                BrowserMcpSecurityCard(
+                    config = frpConfig,
+                    tokenConfigured = browserMcpAccess.tokenConfigured,
+                    enabledGroups = browserMcpAccess.enabledGroups,
+                    permissionMode = browserMcpAccess.permissionMode,
+                    oauthClients = oauthClients,
+                    onSelectMode = vm::setBrowserMcpPermissionMode,
+                    onRevokeOAuthClient = vm::revokeOAuthClient,
+                    onCreateToken = vm::createBrowserMcpToken,
+                    onRotateToken = vm::rotateBrowserMcpToken,
+                    onRevokeToken = vm::revokeBrowserMcpToken,
+                )
+            }
+            item {
                 GlassCard {
                     Column {
-                        ToggleRow("Keep plugins up to date", "Sites change often; a current yt-dlp keeps Bear finding videos. Checks once a day.", settings.bearAutoUpdate, { vm.setAutoUpdate(!settings.bearAutoUpdate) }, icon = Icons.Rounded.SystemUpdate)
+                        ToggleRow("Keep plugins up to date", "Checks official plugin releases daily and installs available updates automatically when enabled.", settings.bearAutoUpdate, { vm.setAutoUpdate(!settings.bearAutoUpdate) }, icon = Icons.Rounded.SystemUpdate)
                         Text(
                             "Built in, nothing to install: 🦅 Hawk records any video a page plays (open Files found ▸ Record), and the converter turns downloads into MP4 / smaller / sound only (Downloads ▸ ⋮ ▸ Convert).",
                             color = colors.inkMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
@@ -127,6 +290,378 @@ internal fun PluginsSheetContent(onOpenBear: () -> Unit, onOpenTorrents: () -> U
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+}
+
+private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+
+@Composable
+private fun FrpTunnelSettingsCard(
+    installed: Boolean,
+    config: FrpConfig,
+    runtime: FrpRuntimeState,
+    onSaveAndTest: (FrpConfig) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onClearLogs: () -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var draft by remember(config) { mutableStateOf(config) }
+    var revealToken by remember { mutableStateOf(false) }
+    var logsCopied by remember { mutableStateOf(false) }
+    val hasChanges = draft.serverAddress.trim() != config.serverAddress ||
+        draft.serverPort.trim() != config.serverPort ||
+        draft.authToken.trim() != config.authToken ||
+        draft.domain.trim() != config.domain
+    val isTesting = runtime.status == "Testing connection…"
+
+    GlassCard(accent = colors.royalGold) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("🌐", fontSize = 23.sp)
+                Column(Modifier.weight(1f)) {
+                    Text("Browser tunnel setup", color = colors.inkPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text("Connect your own FRP server — no terminal commands", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                }
+                val statusColor = when {
+                    runtime.connected -> colors.statusSuccess
+                    runtime.running || isTesting -> colors.statusWarning
+                    runtime.status == "Setup needs attention" -> colors.statusError
+                    runtime.status == "Ready to connect" -> colors.statusSuccess
+                    else -> colors.inkMuted
+                }
+                StatusPill(runtime.status, statusColor)
+            }
+            if (!installed) {
+                Text("Install the FRP Tunnel plugin above to unlock one-tap setup.", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
+            } else {
+                OutlinedTextField(
+                    value = draft.serverAddress,
+                    onValueChange = { draft = draft.copy(serverAddress = it) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("FRP server address") }, placeholder = { Text("your server IP or hostname") },
+                )
+                OutlinedTextField(
+                    value = draft.serverPort,
+                    onValueChange = { draft = draft.copy(serverPort = it.filter(Char::isDigit).take(5)) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Server port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                OutlinedTextField(
+                    value = draft.authToken,
+                    onValueChange = { draft = draft.copy(authToken = it) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Authentication token") }, placeholder = { Text("Paste your FRP server token") },
+                    visualTransformation = if (revealToken) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { revealToken = !revealToken }) {
+                            Icon(if (revealToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = if (revealToken) "Hide token" else "Show token", tint = colors.inkMuted)
+                        }
+                    },
+                )
+                OutlinedTextField(
+                    value = draft.domain,
+                    onValueChange = { draft = draft.copy(domain = it) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Public domain") }, placeholder = { Text("your-domain.duckdns.org") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                Text("KaivoFlow creates a dedicated /browser-mcp route on this domain. Your existing /mcp route stays untouched.", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SmallButton(
+                        text = when {
+                            isTesting -> "Testing…"
+                            runtime.running && hasChanges -> "Stop, save & test"
+                            else -> "Save & test"
+                        },
+                        onClick = { onSaveAndTest(draft) },
+                        modifier = Modifier.weight(1f),
+                        primary = true,
+                        enabled = !isTesting,
+                        icon = Icons.Rounded.CheckCircle,
+                    )
+                    if (hasChanges && !isTesting) {
+                        StatusPill("Unsaved", colors.statusWarning)
+                    } else if (isTesting) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.royalGold)
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Remote BrowserMCP", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (runtime.connected) "Your tunnel is online"
+                            else if (runtime.running) "Connecting or retrying automatically"
+                            else "Start only when you need remote access",
+                            color = colors.inkMuted, style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Switch(
+                        checked = runtime.running,
+                        onCheckedChange = { if (it) onStart() else onStop() },
+                        enabled = config.configured && installed && !isTesting,
+                    )
+                }
+                CopyableEndpointBox(
+                    label = "PUBLIC CONNECTOR URL",
+                    value = if (config.configured) config.endpoint else "Save & test above to generate your public URL.",
+                    valueColor = if (config.configured) colors.royalGold else colors.inkMuted,
+                    canCopy = config.configured,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Activity log", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (runtime.logs.isNotEmpty()) {
+                        SmallButton(
+                            text = if (logsCopied) "Copied" else "Copy",
+                            onClick = {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(runtime.logs.joinToString("\n")))
+                                logsCopied = true
+                                scope.launch { delay(1800); logsCopied = false }
+                            },
+                            icon = if (logsCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        )
+                        SmallButton("Clear", onClearLogs, icon = Icons.Rounded.Delete)
+                    }
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp, max = 180.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (runtime.logs.isEmpty()) {
+                        Text("Connection events and errors will appear here.", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        runtime.logs.takeLast(12).forEach { rawLine ->
+                            val line = rawLine.replace(ANSI_ESCAPE_REGEX, "").trim()
+                            val lineColor = when {
+                                line.contains("failed", true) || line.contains("error", true) ||
+                                    line.contains("rejected", true) || line.contains("exited", true) ||
+                                    line.contains("timed out", true) -> colors.statusError
+                                line.contains("connected", true) || line.contains("verified", true) ||
+                                    line.contains("success", true) -> colors.statusSuccess
+                                line.contains("stopped", true) || line.contains("retry", true) ||
+                                    line.contains("create a", true) || line.contains("no tab groups", true) -> colors.statusWarning
+                                else -> colors.inkSecondary
+                            }
+                            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.padding(top = 5.dp).size(6.dp).clip(CircleShape).background(lineColor))
+                                Text(line, color = lineColor, style = MaterialTheme.typography.labelSmall, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                }
+                Text("Credentials are stored encrypted on this device. FRP reconnects automatically while enabled; switch it off to stop the tunnel.", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserMcpSecurityCard(
+    config: FrpConfig,
+    tokenConfigured: Boolean,
+    enabledGroups: Int,
+    permissionMode: BrowserMcpPermissionMode,
+    oauthClients: List<BrowserMcpOAuthStore.OAuthClientSummary>,
+    onSelectMode: (BrowserMcpPermissionMode) -> Unit,
+    onRevokeOAuthClient: (String) -> Unit,
+    onCreateToken: () -> String,
+    onRotateToken: () -> String,
+    onRevokeToken: () -> Unit,
+) {
+    val colors = KaivoTheme.colors
+    val clipboard = LocalClipboardManager.current
+    var freshToken by remember { mutableStateOf<String?>(null) }
+    var confirmRotate by remember { mutableStateOf(false) }
+    var confirmRevoke by remember { mutableStateOf(false) }
+    GlassCard(accent = colors.imperialAmethyst) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("🔐", fontSize = 22.sp)
+                Column(Modifier.weight(1f)) {
+                    Text("BrowserMCP security", color = colors.inkPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text("One universal credential for every enabled group", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                }
+                StatusPill(
+                    text = if (tokenConfigured) "Protected" else "Not set up",
+                    color = if (tokenConfigured) colors.statusSuccess else colors.statusWarning,
+                )
+            }
+            CopyableEndpointBox(
+                label = "LOCAL ENDPOINT",
+                value = "http://127.0.0.1:5680/mcp",
+                valueColor = colors.inkPrimary,
+            )
+            CopyableEndpointBox(
+                label = "PUBLIC CONNECTOR URL",
+                value = if (config.configured) config.endpoint else "Configure the Browser tunnel above to create a public endpoint.",
+                valueColor = if (config.configured) colors.royalGold else colors.inkMuted,
+                canCopy = config.configured,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enabled browser groups", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("$enabledGroups group(s) exposed via tab group ⋮ menu.", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+                }
+                Text(enabledGroups.toString(), color = colors.royalGold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("PERMISSION MODE", color = colors.inkMuted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    BrowserMcpPermissionMode.entries.forEach { mode ->
+                        val selected = mode == permissionMode
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) colors.royalGold else Color.Transparent)
+                                .clickable { onSelectMode(mode) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                mode.label,
+                                color = if (selected) Color.Black else colors.inkSecondary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(permissionMode.summary, color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Connected OAuth clients", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (oauthClients.isEmpty()) "No remote AI apps authorized yet. ChatGPT & Claude connect via OAuth 2.1."
+                        else "${oauthClients.size} client(s) authorized with independent revocable tokens.",
+                        color = colors.inkMuted, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Text(oauthClients.size.toString(), color = colors.royalGold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            }
+            oauthClients.forEach { client ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(client.clientName ?: "MCP Client", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${client.redirectHosts.firstOrNull() ?: "remote"} · ${client.activeTokens} active token(s)",
+                            color = colors.inkMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    SmallButton("Revoke", { onRevokeOAuthClient(client.clientId) }, danger = true, icon = Icons.Rounded.Delete)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallButton(
+                    text = if (tokenConfigured) "Rotate token" else "Create universal token",
+                    onClick = { if (tokenConfigured) confirmRotate = true else freshToken = onCreateToken() },
+                    modifier = Modifier.weight(1.35f),
+                    primary = true,
+                    icon = if (tokenConfigured) Icons.Rounded.Refresh else Icons.Rounded.CheckCircle,
+                )
+                if (tokenConfigured) {
+                    SmallButton(
+                        text = "Revoke",
+                        onClick = { confirmRevoke = true },
+                        modifier = Modifier.weight(0.75f),
+                        danger = true,
+                        icon = Icons.Rounded.Delete,
+                    )
+                }
+            }
+            Text(
+                "Authentication is always required. The token is stored as a one-way hash and shown only when created or rotated. Rotation disconnects every client.",
+                color = colors.inkMuted, style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+    freshToken?.let { token ->
+        AlertDialog(
+            onDismissRequest = { freshToken = null },
+            title = { Text("Copy your universal BrowserMCP token") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This token is shown once. Save it in your MCP client's secure credential settings.")
+                    SelectionContainer { Text(token, color = colors.royalGold) }
+                    Text("Anyone holding it can control every group where Browser MCP is enabled.", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(token))
+                    freshToken = null
+                }) { Text("Copy token") }
+            },
+            dismissButton = { TextButton(onClick = { freshToken = null }) { Text("Done") } },
+        )
+    }
+    if (confirmRotate) {
+        AlertDialog(
+            onDismissRequest = { confirmRotate = false },
+            title = { Text("Rotate universal token?") },
+            text = { Text("All existing MCP clients will immediately lose access. You will need to update their credentials.") },
+            confirmButton = {
+                TextButton(onClick = { confirmRotate = false; freshToken = onRotateToken() }) { Text("Rotate token") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRotate = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmRevoke) {
+        AlertDialog(
+            onDismissRequest = { confirmRevoke = false },
+            title = { Text("Revoke BrowserMCP access?") },
+            text = { Text("The universal credential will be invalidated and remote clients will be disconnected.") },
+            confirmButton = {
+                TextButton(onClick = { confirmRevoke = false; onRevokeToken() }) { Text("Revoke access") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRevoke = false }) { Text("Cancel") } },
+        )
     }
 }
 

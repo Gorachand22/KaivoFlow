@@ -117,7 +117,7 @@ class BrowserEngine @Inject constructor(
     @Volatile var siteScripts: ScriptCallbacks? = null
     /** Whether each tab is loading, for automations that wait for pages (works without a listener). */
     private val loadingNow = ConcurrentHashMap<String, Boolean>()
-    private val pageUrls = ConcurrentHashMap<String, String>()
+    internal val pageUrls = ConcurrentHashMap<String, String>()
     fun isLoading(tabId: String): Boolean = loadingNow[tabId] == true
     fun urlOf(tabId: String): String? = views[tabId]?.url ?: pageUrls[tabId]
 
@@ -742,13 +742,15 @@ class BrowserEngine @Inject constructor(
             if (url.startsWith("http")) {
                 leftSite(tabId, siteOfTab[tabId], host, incognito)
                 host?.let { h -> siteOfTab[tabId] = h; seenHosts.getOrPut(AdBlocker.baseDomain(h)) { ConcurrentHashMap.newKeySet() } += h }
-                runLateShields(tabId, view, host)
                 if (SiteRules.effective(settings, host).cookies == com.kaivoflow.core.browser.CookiePolicy.BlockAll) purgeCookies(incognito, url)
             }
             pageHosts[tabId] = host.orEmpty()
             pageUrls[tabId] = url
             loadingNow[tabId] = true
             tabsById[tabId]?.let { applySite(view, it, host) }
+            // Register Shields only after the current URL is known, so sign-in pages and CAPTCHA child frames
+            // receive the authentication compatibility exemption on their very first document.
+            if (url.startsWith("http")) runLateShields(tabId, view, host)
             listener?.onPageStarted(tabId, url)
         }
 
@@ -933,7 +935,7 @@ class BrowserEngine @Inject constructor(
      * Sign-in pages keep their risk checks: sites like X refuse a login when the scripts that check the browser are
      * blocked as "trackers". Ad blocking pauses on these pages only.
      */
-    private fun isSignInPage(url: String?): Boolean {
+    internal fun isSignInPage(url: String?): Boolean {
         if (url == null) return false
         val host = UrlResolver.hostOf(url) ?: return false
         val path = url.substringAfter(host).substringBefore('?').lowercase()

@@ -36,6 +36,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.webkit)
+    implementation(libs.androidx.security.crypto)
     implementation(libs.zxing.core)
     // Converting downloads (AV1/VP9 to H.264, smaller sizes, sound only) on the phone's own encoders.
     implementation(libs.media3.transformer)
@@ -57,4 +58,6 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+
+    testImplementation(libs.junit)
 }

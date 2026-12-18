@@ -48,6 +48,12 @@ private fun BrowserEngine.seedFor(host: String): Int = sessionSeed xor AdBlocker
  * also runs once when the page starts ([runLateShields]).
  */
 internal fun BrowserEngine.ensureShields(tabId: String, host: String?, mainFrame: Boolean) {
+    // Authentication pages (including their cross-origin CAPTCHA frames) must retain native browser signals.
+    // Network filtering is already paused by BrowserEngine.isSignInPage; do not inject scriptlets, cosmetic rules,
+    // fingerprint farbling or cookie shims into the page or its verification frames.
+    if (isSignInPage(pageUrls[tabId])) {
+        return
+    }
     if (host.isNullOrBlank() || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
     val view = views[tabId] ?: return
     val code = runCatching { shieldScriptFor(host) }.getOrDefault("")
@@ -75,6 +81,9 @@ internal fun BrowserEngine.ensureShields(tabId: String, host: String?, mainFrame
  * document-start scripts.
  */
 internal fun BrowserEngine.runLateShields(tabId: String, view: WebView, host: String?) {
+    if (isSignInPage(pageUrls[tabId])) {
+        return
+    }
     if (host.isNullOrBlank()) return
     val supported = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     if (supported) {

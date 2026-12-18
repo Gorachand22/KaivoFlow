@@ -68,21 +68,33 @@ fun BrowserViewModel.groupTabs(tabIds: List<String>, name: String = "") {
 }
 
 
-fun BrowserViewModel.addTabToGroup(tabId: String, groupId: String) = _tabs.update { it.addToGroup(tabId, groupId) }
+fun BrowserViewModel.addTabToGroup(tabId: String, groupId: String) {
+    val previous = _tabs.value.tabs.firstOrNull { it.id == tabId }?.groupId
+    _tabs.update { it.addToGroup(tabId, groupId) }
+    if (previous != null && previous != groupId && _tabs.value.groups.none { it.id == previous }) disableBrowserMcp(previous)
+}
 
-fun BrowserViewModel.removeTabFromGroup(tabId: String) = _tabs.update { it.removeFromGroup(tabId) }
+fun BrowserViewModel.removeTabFromGroup(tabId: String) {
+    val previous = _tabs.value.tabs.firstOrNull { it.id == tabId }?.groupId
+    _tabs.update { it.removeFromGroup(tabId) }
+    if (previous != null && _tabs.value.groups.none { it.id == previous }) disableBrowserMcp(previous)
+}
 
 fun BrowserViewModel.renameGroup(groupId: String, name: String) = _tabs.update { it.renameGroup(groupId, name) }
 
 fun BrowserViewModel.recolorGroup(groupId: String, color: com.kaivoflow.core.browser.TabGroupColor) = _tabs.update { it.recolorGroup(groupId, color) }
 
-fun BrowserViewModel.ungroup(groupId: String) = _tabs.update { it.ungroup(groupId) }
+fun BrowserViewModel.ungroup(groupId: String) {
+    disableBrowserMcp(groupId)
+    _tabs.update { it.ungroup(groupId) }
+}
 
 
 fun BrowserViewModel.closeGroup(groupId: String) {
     val before = _tabs.value
     val group = before.group(groupId) ?: return
     val members = before.tabsIn(groupId)
+    disableBrowserMcp(groupId)
     val (next, closed) = before.closeGroup(groupId)
     _tabs.value = next
     closed.forEach { engine.destroy(it) }

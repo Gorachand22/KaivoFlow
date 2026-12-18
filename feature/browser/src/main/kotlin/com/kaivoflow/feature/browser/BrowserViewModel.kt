@@ -113,6 +113,8 @@ enum class DuplicateChoice(val label: String) {
 sealed interface BrowserSheet {
     data object None : BrowserSheet
     data object Menu : BrowserSheet
+    /** AI work council hosted by the browser's own tab workspace. */
+    data object Council : BrowserSheet
     data object Tabs : BrowserSheet
     data object Captured : BrowserSheet
     data class Download(val draft: DownloadDraft) : BrowserSheet
@@ -191,6 +193,9 @@ class BrowserViewModel @Inject constructor(
     val scriptHost: com.kaivoflow.feature.browser.scripts.ScriptHost,
     private val browserMonitor: com.kaivoflow.feature.browser.monitor.BrowserMonitor,
     val torrents: com.kaivoflow.feature.browser.torrent.TorrentEngine,
+    val browserMcpSessions: com.kaivoflow.feature.browser.mcp.BrowserMcpSessionRegistry,
+    private val browserMcpAccess: com.kaivoflow.feature.browser.mcp.BrowserMcpAccessStore,
+    val browserMcpServer: com.kaivoflow.feature.browser.mcp.BrowserMcpServer,
 ) : ViewModel(), EngineListener {
 
     val settings: StateFlow<BrowserSettings> = settingsStore.settings
@@ -255,7 +260,15 @@ class BrowserViewModel @Inject constructor(
         val (pruned, stale) = _tabs.value.closeInactive(System.currentTimeMillis(), s.closeInactiveTabsDays)
         if (stale.isNotEmpty()) { _tabs.value = pruned; _pages.update { it - stale.toSet() } }
         if (_tabs.value.tabs.isEmpty()) newTab(select = true)
-        _tabs.drop(1).onEach { libraryStore.saveTabs(it) }.launchIn(viewModelScope)
+        browserMcpSessions.attach(this)
+        browserMcpServer.start()
+        var knownGroupIds = _tabs.value.groups.map { it.id }.toSet()
+        _tabs.drop(1).onEach { state ->
+            val currentGroupIds = state.groups.map { it.id }.toSet()
+            (knownGroupIds - currentGroupIds).forEach(::disableBrowserMcp)
+            knownGroupIds = currentGroupIds
+            libraryStore.saveTabs(state)
+        }.launchIn(viewModelScope)
         if (stale.isNotEmpty()) emit(BrowserEvent.Message("Closed ${stale.size} tabs you hadn't used in ${s.closeInactiveTabsDays} days"))
     }
 
@@ -272,7 +285,7 @@ class BrowserViewModel @Inject constructor(
     val currentTab: BrowserTab? get() = _tabs.value.selected
     internal val currentId: String? get() = _tabs.value.selectedId
 
-    fun newTab(url: String? = null, incognito: Boolean = currentTab?.incognito ?: false, select: Boolean = true, afterCurrent: Boolean = false): String {
+    fun newTab(url: String? = null, incognito: Boolean = currentTab?.incognito ?: false, select: Boolean = true, afterCurrent: Boolean = false, groupId: String? = null): String {
         val now = System.currentTimeMillis()
         val tab = BrowserTab(
             id = UUID.randomUUID().toString(),
@@ -281,6 +294,7 @@ class BrowserViewModel @Inject constructor(
             desktopMode = settings.value.desktopModePersistent && (currentTab?.desktopMode ?: false),
             openedAt = now,
             lastActiveAt = now,
+            groupId = groupId,
         )
         _tabs.update { it.open(tab, select = select, afterCurrent = afterCurrent) }
         _pages.update { it + (tab.id to PageState(url = tab.url)) }
@@ -307,6 +321,22 @@ class BrowserViewModel @Inject constructor(
 
     fun openGroupInSwitcher(groupId: String) { groupToOpen = groupId; openSheet(BrowserSheet.Tabs) }
 
+    /** Exposes this group through the device-wide BrowserMCP credential. */
+    fun enableBrowserMcp(groupId: String): Boolean {
+        val group = _tabs.value.groups.firstOrNull { it.id == groupId && !it.incognito } ?: return false
+        if (_tabs.value.tabs.none { it.groupId == group.id && !it.incognito }) return false
+        browserMcpAccess.setGroupEnabled(groupId, true)
+        browserMcpServer.refresh()
+        return true
+    }
+
+    fun disableBrowserMcp(groupId: String) {
+        browserMcpAccess.setGroupEnabled(groupId, false)
+        browserMcpServer.refresh()
+    }
+
+    fun isBrowserMcpEnabled(groupId: String): Boolean = browserMcpAccess.isGroupEnabled(groupId)
+
     fun reorderTab(tabId: String, targetId: String, after: Boolean) = _tabs.update { it.reorder(tabId, targetId, after) }
 
     fun selectTab(id: String) {
@@ -325,6 +355,7 @@ class BrowserViewModel @Inject constructor(
     fun closeTab(id: String) {
         val tab = _tabs.value.tabs.firstOrNull { it.id == id } ?: return
         _tabs.update { it.close(id) }
+        tab.groupId?.takeIf { groupId -> _tabs.value.groups.none { it.id == groupId } }?.let(::disableBrowserMcp)
         engine.destroy(id)
         _pages.update { it - id }
         _captures.update { it - id }
@@ -1016,6 +1047,17 @@ class BrowserViewModel @Inject constructor(
     private fun popupPolicy(tabId: String) = com.kaivoflow.core.browser.SiteRules.effective(settings.value, UrlResolver.hostOf(_pages.value[tabId]?.url)).popups
 
     override fun popupDecision(tabId: String, userGesture: Boolean): com.kaivoflow.feature.browser.engine.PopupDecision {
+        val openerUrl = _pages.value[tabId]?.url.orEmpty()
+        val openerHost = UrlResolver.hostOf(openerUrl)
+        val openerPath = openerUrl.substringAfter(openerHost.orEmpty()).substringBefore('?').lowercase()
+        // Claude's Google Identity Services flow requires a real window.open child with window.opener intact.
+        // The generic Ask flow probes the URL and later opens a fresh tab, which severs that opener relationship
+        // and leaves Google's /gsi/transform callback permanently blank. Allow only a user-initiated popup from
+        // Claude's sign-in route; the child still passes through markPopup/blockAdNavigation on first navigation.
+        val claudeOAuthPopup = userGesture && openerHost == "claude.ai" &&
+            (openerPath == "/login" || openerPath.startsWith("/auth") || openerPath.startsWith("/oauth"))
+        if (claudeOAuthPopup) return com.kaivoflow.feature.browser.engine.PopupDecision.Open
+
         val p = popupPolicy(tabId)
         return when {
             p.askPopups -> com.kaivoflow.feature.browser.engine.PopupDecision.Ask
@@ -1477,6 +1519,8 @@ class BrowserViewModel @Inject constructor(
     fun toast(text: String) = emit(BrowserEvent.Message(text))
 
     override fun onCleared() {
+        browserMcpServer.stop()
+        browserMcpSessions.detach(this)
         if (engine.listener === this) engine.listener = null
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null

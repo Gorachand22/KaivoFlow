@@ -1,6 +1,8 @@
 package com.kaivoflow.feature.browser.ui
 
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.foundation.background
@@ -8,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -163,6 +166,7 @@ internal class MenuExtras(
     val watches: () -> Unit = {},
     val split: () -> Unit = {},
     val watchCount: Int = 0,
+    val council: () -> Unit = {},
 )
 
 @Composable
@@ -196,6 +200,28 @@ internal fun MenuSheetContent(
                 BlockedChip(page.blocked)
             }
             Spacer(Modifier.height(8.dp))
+        }
+
+        // A dedicated destination inside Browser, not another KaivoFlow home category.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.surfaceCard)
+                .border(1.dp, colors.royalGold.copy(alpha = 0.72f), RoundedCornerShape(20.dp))
+                .clickable(onClick = actionsCouncil(extras))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp))
+                    .background(colors.royalGold.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.Groups, null, tint = colors.royalGold, modifier = Modifier.size(25.dp)) }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text("AI Council", color = colors.inkPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Bring your AI workspaces together", color = colors.inkMuted, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(Icons.Rounded.ChevronRight, null, tint = colors.royalGold)
         }
 
         // Quick icon row
@@ -303,6 +329,8 @@ internal fun MenuSheetContent(
         ActionRow(Icons.AutoMirrored.Rounded.ExitToApp, "Close all tabs & exit", actions.exit, tint = colors.velvetRose)
     }
 }
+
+private fun actionsCouncil(extras: MenuExtras?): () -> Unit = extras?.council ?: {}
 
 private data class Tile(val icon: ImageVector, val label: String, val onClick: () -> Unit, val highlight: Boolean = false, val enabled: Boolean = true)
 

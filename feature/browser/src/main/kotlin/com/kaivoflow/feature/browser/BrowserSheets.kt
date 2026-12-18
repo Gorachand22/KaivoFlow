@@ -47,6 +47,7 @@ import com.kaivoflow.feature.browser.ui.LongPressEditorContent
 import com.kaivoflow.feature.browser.ui.LongPressSheetContent
 import com.kaivoflow.feature.browser.ui.MenuActions
 import com.kaivoflow.feature.browser.ui.MenuSheetContent
+import com.kaivoflow.feature.browser.council.CouncilScreen
 import com.kaivoflow.feature.browser.ui.PreviewSheetContent
 import com.kaivoflow.feature.browser.ui.TabActions
 import com.kaivoflow.feature.browser.ui.TabsSheetContent
@@ -144,6 +145,7 @@ internal fun BrowserSheets(
                     watches = { viewModel.openSheet(BrowserSheet.Watches) },
                     split = viewModel::openSplit,
                     watchCount = watches.size,
+                    council = { viewModel.openSheet(BrowserSheet.Council) },
                 )
                 val menuActions = MenuActions(
                     back = { close(); viewModel.onBack() },
@@ -204,6 +206,36 @@ internal fun BrowserSheets(
                     },
                 )
                 when (sheet) {
+                    BrowserSheet.Council -> CouncilScreen(
+                        onClose = close,
+                        onOpenProvider = { _, url, prompt ->
+                            close()
+                            if (!prompt.isNullOrBlank()) viewModel.copyText(prompt, "Council task")
+                            val host = UrlResolver.hostOf(url)
+                            val existing = tabs.tabs.firstOrNull { tab ->
+                                val openUrl = pages[tab.id]?.url ?: tab.url
+                                UrlResolver.hostOf(openUrl) == host
+                            }
+                            if (existing != null) viewModel.selectTab(existing.id)
+                            else viewModel.newTab(url, select = true, afterCurrent = true)
+                        },
+                        onOpenAll = { members, chairId ->
+                            close()
+                            val councilGroup = tabs.groups.firstOrNull { it.name.equals("AI_Council", ignoreCase = true) }
+                            val memberTabIds = members.map { (id, _, url) ->
+                                val host = UrlResolver.hostOf(url)
+                                val existing = if (councilGroup != null) tabs.tabsIn(councilGroup.id).firstOrNull { tab ->
+                                    UrlResolver.hostOf(pages[tab.id]?.url ?: tab.url) == host
+                                } else null
+                                id to (existing?.id ?: viewModel.newTab(url, select = false, afterCurrent = true))
+                            }
+                            if (councilGroup == null && memberTabIds.isNotEmpty()) viewModel.groupTabs(memberTabIds.map { it.second }, "AI_Council")
+                            else if (councilGroup != null) memberTabIds.forEach { (_, tabId) ->
+                                if (tabs.tabs.firstOrNull { it.id == tabId }?.groupId != councilGroup.id) viewModel.addTabToGroup(tabId, councilGroup.id)
+                            }
+                            memberTabIds.firstOrNull { it.first == chairId }?.second?.let(viewModel::selectTab)
+                        },
+                    )
                     BrowserSheet.Menu -> {
                         val tab = viewModel.currentTab
                         MenuSheetContent(
@@ -252,6 +284,11 @@ internal fun BrowserSheets(
                             duplicateGroup = viewModel::duplicateGroup,
                             closeTabs = viewModel::closeTabs,
                             bookmarkTabs = viewModel::bookmarkTabs,
+                            browserMcpEnabled = viewModel::isBrowserMcpEnabled,
+                            browserMcp = { groupId, enabled ->
+                                if (enabled) viewModel.enableBrowserMcp(groupId)
+                                else { viewModel.disableBrowserMcp(groupId); true }
+                            },
                         ),
                     )
                     BrowserSheet.Captured -> CapturedSheetContent(

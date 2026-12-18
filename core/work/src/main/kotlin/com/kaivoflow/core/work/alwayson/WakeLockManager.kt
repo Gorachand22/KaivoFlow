@@ -43,6 +43,10 @@ class WakeLockManager @Inject constructor(
     fun acquireIntake(label: String, maxMs: Long = WakeLockPolicy.INTAKE_MAX_MS): Hold =
         hold("KaivoFlow:intake:$label", WakeLockPolicy.intakeTimeoutMs(maxMs))
 
+    /** Bounded CPU hold for a user-enabled long-running network service; renew explicitly before expiry. */
+    fun acquireService(label: String, maxMs: Long = 10 * 60_000L): Hold =
+        hold("KaivoFlow:service:$label", maxMs.coerceIn(1_000L, 10 * 60_000L))
+
     /** Holds the CPU for a Run. Always released in `finally`, whatever the Run does. */
     suspend fun <T> withRunLock(label: String, flowTimeoutMs: Long, block: suspend () -> T): T {
         val timeout = WakeLockPolicy.runTimeoutMs(flowTimeoutMs)

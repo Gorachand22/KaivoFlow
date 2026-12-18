@@ -1,5 +1,8 @@
 package com.kaivoflow.feature.browser.plugins
 
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kaivoflow.core.browser.BearChoice
@@ -10,9 +13,20 @@ import com.kaivoflow.core.browser.PluginId
 import com.kaivoflow.feature.browser.data.BrowserSettingsStore
 import com.kaivoflow.feature.browser.download.DownloadEngine
 import com.kaivoflow.feature.browser.download.NewDownload
+import com.kaivoflow.feature.browser.mcp.BrowserMcpAccessStore
+import com.kaivoflow.feature.browser.mcp.BrowserMcpOAuthStore
+import com.kaivoflow.feature.browser.mcp.BrowserMcpPermissionMode
+import com.kaivoflow.feature.browser.mcp.BrowserMcpServer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +36,12 @@ import javax.inject.Inject
 
 /** The page the person is on, handed to Bear so it reads the page as the browser sees it (signed in). */
 data class BearContext(val url: String, val title: String?, val cookies: String?, val userAgent: String?, val incognitoCookies: Boolean = false)
+
+data class BrowserMcpAccessUi(
+    val tokenConfigured: Boolean = false,
+    val enabledGroups: Int = 0,
+    val permissionMode: BrowserMcpPermissionMode = BrowserMcpPermissionMode.ASK,
+)
 
 data class BearUi(
     val url: String = "",
@@ -45,9 +65,21 @@ class PluginsViewModel @Inject constructor(
     private val bear: Bear,
     private val downloads: DownloadEngine,
     private val settingsStore: BrowserSettingsStore,
+    private val frpConfigStore: FrpConfigStore,
+    private val frpRuntimeStore: FrpRuntimeStore,
+    private val browserMcpAccess: BrowserMcpAccessStore,
+    private val browserMcpOAuth: BrowserMcpOAuthStore,
+    private val browserMcpServer: BrowserMcpServer,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
     val states: StateFlow<Map<PluginId, PluginState>> = plugins.states
     val settings = settingsStore.settings
+    private val _frpConfig = MutableStateFlow(frpConfigStore.read())
+    val frpConfig: StateFlow<FrpConfig> = _frpConfig.asStateFlow()
+    val frpRuntime = frpRuntimeStore.state
+    private val _browserMcpAccess = MutableStateFlow(browserMcpAccessUi())
+    val browserMcpAccessState: StateFlow<BrowserMcpAccessUi> = _browserMcpAccess.asStateFlow()
+    val oauthClients: StateFlow<List<BrowserMcpOAuthStore.OAuthClientSummary>> = browserMcpOAuth.clientSummaries
 
     private val _bear = MutableStateFlow(BearUi())
     val bearUi: StateFlow<BearUi> = _bear.asStateFlow()
@@ -58,12 +90,126 @@ class PluginsViewModel @Inject constructor(
         plugins.checkForUpdates(autoUpdate = settings.value.bearAutoUpdate)
     }
 
+    private fun browserMcpAccessUi() = BrowserMcpAccessUi(
+        tokenConfigured = browserMcpAccess.hasToken,
+        enabledGroups = browserMcpAccess.enabledGroups().size,
+        permissionMode = browserMcpAccess.currentPermissionMode(),
+    )
+
+    fun setBrowserMcpPermissionMode(mode: BrowserMcpPermissionMode) {
+        browserMcpAccess.setPermissionMode(mode)
+        _browserMcpAccess.value = browserMcpAccessUi()
+    }
+
+    fun revokeOAuthClient(clientId: String) {
+        browserMcpOAuth.revokeClient(clientId)
+        _browserMcpAccess.value = browserMcpAccessUi()
+    }
+
+    fun createBrowserMcpToken(): String = browserMcpAccess.createToken().also {
+        browserMcpServer.refresh()
+        _browserMcpAccess.value = browserMcpAccessUi()
+    }
+
+    fun rotateBrowserMcpToken(): String = browserMcpAccess.rotateToken().also {
+        browserMcpServer.refresh()
+        _browserMcpAccess.value = browserMcpAccessUi()
+    }
+
+    fun revokeBrowserMcpToken() {
+        browserMcpAccess.revokeToken()
+        browserMcpServer.refresh()
+        _browserMcpAccess.value = browserMcpAccessUi()
+    }
+
     fun install(id: PluginId) = plugins.install(id)
     fun update(id: PluginId) = plugins.install(id)
-    fun remove(id: PluginId) = plugins.remove(id)
+    fun remove(id: PluginId) {
+        if (id == PluginId.Frp) {
+            stopFrp()
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(1_500)
+                plugins.remove(id)
+                frpConfigStore.clear()
+                _frpConfig.value = FrpConfig()
+            }
+        } else plugins.remove(id)
+    }
     fun cancel(id: PluginId) = plugins.cancel(id)
     fun checkNow() = plugins.checkForUpdates(force = true, autoUpdate = settings.value.bearAutoUpdate)
     fun setAutoUpdate(on: Boolean) = settingsStore.update { it.copy(bearAutoUpdate = on) }
+
+    private var testJob: Job? = null
+
+    /** Validates the form, verifies FRPC's config parser, then checks the server TCP endpoint. */
+    fun saveAndTestFrp(config: FrpConfig) {
+        testJob?.cancel()
+        testJob = viewModelScope.launch {
+            val wasRunning = frpRuntimeStore.state.value.running
+            if (wasRunning) {
+                stopFrp()
+                kotlinx.coroutines.delay(450)
+            }
+            frpRuntimeStore.update(false, false, "Testing connection…")
+            runCatching {
+                kotlinx.coroutines.withTimeout(18_000L) {
+                    withContext(Dispatchers.IO) {
+                        require(plugins.isInstalled(PluginId.Frp)) { "Install the FRP Tunnel plugin first." }
+                        val candidate = frpConfigStore.validate(config)
+                        val file = File(appContext.filesDir, "browser-mcp/frp/frpc.toml")
+                        val checkLog = File(appContext.cacheDir, "frpc-verify.log")
+                        try {
+                            frpConfigStore.writeToml(candidate, file, persist = false)
+                            val process = ProcessBuilder(
+                                plugins.linker, plugins.frpcFile.absolutePath,
+                                "verify", "-c", file.absolutePath,
+                            ).directory(plugins.frpDir).redirectErrorStream(true).redirectOutput(checkLog).start()
+                            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                                process.destroyForcibly()
+                                throw IllegalStateException("FRP config check timed out.")
+                            }
+                            val output = checkLog.takeIf { it.exists() }?.readText()?.take(1200).orEmpty()
+                                .replace(candidate.authToken, "[redacted]")
+                            if (process.exitValue() != 0) {
+                                throw IllegalArgumentException("FRP rejected this configuration: ${output.lineSequence().lastOrNull().orEmpty()}")
+                            }
+                            Socket().use { socket -> socket.connect(InetSocketAddress(candidate.serverAddress, candidate.serverPort.toInt()), 5000) }
+                            Socket().use { socket -> socket.connect(InetSocketAddress(candidate.domain, 443), 5000) }
+                            frpConfigStore.save(candidate)
+                        } finally {
+                            file.delete()
+                            checkLog.delete()
+                        }
+                    }
+                }
+            }.onSuccess {
+                frpRuntimeStore.log("Configuration verified. FRP server and public domain are reachable.")
+                frpRuntimeStore.update(false, false, "Ready to connect")
+                _frpConfig.value = frpConfigStore.read()
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                frpRuntimeStore.log("Test failed: ${error.message ?: "Connection error"}")
+                _frpConfig.value = frpConfigStore.read()
+                frpRuntimeStore.update(false, false, "Setup needs attention")
+            }
+        }
+    }
+
+    fun startFrp() {
+        frpRuntimeStore.update(true, false, "Starting…")
+        val intent = Intent().setClassName(appContext, "com.kaivoflow.app.BrowserFrpService").setAction("com.kaivoflow.app.action.START_BROWSER_FRP")
+        runCatching { ContextCompat.startForegroundService(appContext, intent) }
+            .onFailure { frpRuntimeStore.log("Could not start tunnel: ${it.message}") }
+    }
+
+    fun stopFrp() {
+        frpRuntimeStore.update(false, false, "Stopping…")
+        val intent = Intent().setClassName(appContext, "com.kaivoflow.app.BrowserFrpService")
+        runCatching { appContext.stopService(intent) }
+            .onFailure { frpRuntimeStore.log("Could not stop tunnel: ${it.message}") }
+    }
+
+    fun clearFrpLogs() = frpRuntimeStore.clearLogs()
 
     /** Opens Bear on a page; looks right away when Bear is installed and [auto]. */
     fun open(ctx: BearContext, auto: Boolean) {

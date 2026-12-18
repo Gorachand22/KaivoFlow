@@ -30,6 +30,11 @@ enum class PluginId(val title: String, val emoji: String, val summary: String, v
         "Downloads magnet links and .torrent files right in the browser, with pause, resume and a save folder. Powered by libtorrent.",
         listOf(PluginPart.Torrent),
     ),
+    Frp(
+        "FRP Tunnel", "🌐",
+        "Securely connects this browser's MCP endpoint to your own FRP server. Configure once, then start or stop with one tap.",
+        listOf(PluginPart.Frpc),
+    ),
 }
 
 /** One downloadable piece of a plugin. [approxMb] is shown before installing. */
@@ -38,6 +43,7 @@ enum class PluginPart(val label: String, val approxMb: Int) {
     YtDlp("yt-dlp", 3),
     FFmpeg("FFmpeg", 36),
     Torrent("Torrent engine (libtorrent)", 7),
+    Frpc("FRP client (Android ARM64)", 13),
 }
 
 /** What Bear found behind a link. */

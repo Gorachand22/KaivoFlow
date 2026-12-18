@@ -156,6 +156,17 @@
                 tools:node="remove" />
         </provider>
 
+        <!-- User-enabled BrowserMCP FRP tunnel. Special-use foreground service; never starts on its own. -->
+        <service
+            android:name=".BrowserFrpService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled secure FRP network tunnel for the BrowserMCP endpoint, controlled by an explicit Browser Plugins toggle." />
+        </service>
+
         <!-- The Always-On Engine (spec 3.4): the only long-lived component. Sticky, survives swipe from Recents on stock
              Android (stopWithTask=false), hosts the Inbox consumer and the webhook listener. The subtype text is what the
              property is for: a specific, honest description of the special use. -->
